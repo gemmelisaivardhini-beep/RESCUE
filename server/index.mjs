@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,10 +6,19 @@ import express from "express";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { DatabaseSync } from "node:sqlite";
+import { getCookie, getSessionUser, hashSessionToken, normalizeEmail, setSessionCookie, verifyPassword } from "./auth.mjs";
+import {
+  completeGoogleAuthorization,
+  googleFrontendRedirect,
+  googleSignInEnabled,
+  setGoogleStateCookie,
+  startGoogleAuthorization,
+} from "./google-oauth.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
-const databasePath = process.env.RESCUE_DB_PATH || resolve(root, "data", "rescue-demo.sqlite");
+export const databasePath = process.env.RESCUE_DB_PATH || resolve(root, "data", "rescue-demo.sqlite");
 const port = Number(process.env.RESCUE_API_PORT || 3001);
+const sessionDurationSeconds = 12 * 60 * 60;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -51,7 +60,7 @@ function requireBoolean(value, field) {
   return value;
 }
 
-function createDatabase(path) {
+export function createDatabase(path) {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec(`
@@ -109,6 +118,28 @@ function createDatabase(path) {
       FOREIGN KEY (case_id) REFERENCES cases(id)
     );
     CREATE INDEX IF NOT EXISTS messages_case_time ON case_messages(case_id, at);
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS oauth_states (
+      state_hash TEXT PRIMARY KEY,
+      nonce TEXT NOT NULL,
+      code_verifier TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS oauth_state_expiry ON oauth_states(expires_at);
   `);
   seedResponders(db);
   return db;
@@ -221,6 +252,101 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
 
   app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", mode: "local-demo", externalIntegrations: false });
+  });
+
+  app.get("/api/auth/session", (req, res) => {
+    const user = getSessionUser(db, req);
+    res.json(user ? { authenticated: true, email: user.email } : { authenticated: false });
+  });
+
+  app.get("/api/auth/providers", (_req, res) => {
+    res.json({ googleEnabled: googleSignInEnabled() });
+  });
+
+  app.get("/api/auth/google", (req, res) => {
+    if (!googleSignInEnabled()) {
+      return res.status(503).json({ error: "Google sign-in is not configured on this server." });
+    }
+    const { state, url } = startGoogleAuthorization(db);
+    setGoogleStateCookie(res, state);
+    return res.redirect(url);
+  });
+
+  app.get("/api/auth/google/callback", async (req, res) => {
+    setGoogleStateCookie(res, "", 0);
+    if (typeof req.query.error === "string") {
+      return res.redirect(googleFrontendRedirect("google_cancelled"));
+    }
+    try {
+      if (!googleSignInEnabled()) {
+        return res.redirect(googleFrontendRedirect("google_unavailable"));
+      }
+      const email = await completeGoogleAuthorization(db, req);
+      const user = db.prepare("SELECT id, email FROM users WHERE email = ?").get(email);
+      if (!user) return res.redirect(googleFrontendRedirect("google_account_unprovisioned"));
+
+      const token = randomBytes(32).toString("base64url");
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + sessionDurationSeconds * 1000).toISOString();
+      db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now.toISOString());
+      db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+        .run(hashSessionToken(token), user.id, expiresAt, now.toISOString());
+      setSessionCookie(res, token, sessionDurationSeconds);
+      return res.redirect(googleFrontendRedirect());
+    } catch (error) {
+      console.error("Google sign-in callback failed:", error instanceof Error ? error.message : "unknown error");
+      return res.redirect(googleFrontendRedirect("google_failed"));
+    }
+  });
+
+  app.post("/api/auth/login", rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many sign-in attempts. Try again later." },
+  }), async (req, res) => {
+    const body = requireRecord(req.body);
+    if (typeof body.password !== "string" || body.password.length > 128) {
+      fail(400, "Email or password is incorrect.");
+    }
+    let email;
+    try {
+      email = normalizeEmail(body.email);
+    } catch {
+      fail(400, "Email or password is incorrect.");
+    }
+    const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+    const passwordMatches = await verifyPassword(user, body.password);
+    if (!passwordMatches) fail(401, "Email or password is incorrect.");
+
+    const token = randomBytes(32).toString("base64url");
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + sessionDurationSeconds * 1000).toISOString();
+    db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now.toISOString());
+    db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+      .run(hashSessionToken(token), user.id, expiresAt, now.toISOString());
+    setSessionCookie(res, token, sessionDurationSeconds);
+    res.json({ authenticated: true, email: user.email });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    const user = getSessionUser(db, req);
+    if (user) {
+      const cookie = req.headers.cookie.split(";").map((part) => part.trim())
+        .find((part) => part.startsWith("rescue_session="));
+      const token = cookie?.slice("rescue_session=".length);
+      if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashSessionToken(token));
+    }
+    setSessionCookie(res, "", 0);
+    res.json({ authenticated: false });
+  });
+
+  app.use("/api", (req, res, next) => {
+    const user = getSessionUser(db, req);
+    if (!user) return res.status(401).json({ error: "Sign in to continue." });
+    req.user = user;
+    return next();
   });
 
   app.get("/api/cases", (_req, res) => {

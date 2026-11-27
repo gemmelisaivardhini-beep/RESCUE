@@ -61,6 +61,13 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const rescueApi = {
+  session: () => request<{ authenticated: boolean; email?: string }>("/api/auth/session"),
+  authProviders: () => request<{ googleEnabled: boolean }>("/api/auth/providers"),
+  login: (email: string, password: string) => request<{ authenticated: true; email: string }>(
+    "/api/auth/login",
+    json({ email, password }),
+  ),
+  logout: () => request<{ authenticated: false }>("/api/auth/logout", json({})),
   health: () => request<{ status: string; mode: string; externalIntegrations: boolean }>("/api/health"),
   cases: () => request<RescueCase[]>("/api/cases"),
   responders: () => request<Responder[]>("/api/responders"),

@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { rescueApi, type DangerLevel, type Responder, type RescueCase } from "./api";
 
 type View = "dashboard" | "control" | "settings";
+type AuthState =
+  | { status: "checking" }
+  | { status: "unauthenticated" }
+  | { status: "authenticated"; email: string };
 const demoTrustedContacts = [
   { id: "maya", name: "Maya Chen", relationship: "Sister", phone: "+91 XXXXX 4821" },
   { id: "jordan", name: "Jordan Patel", relationship: "Friend", phone: "+91 XXXXX 0916" },
@@ -76,6 +80,10 @@ function Icon({
 }
 
 function App() {
+  const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
+  const [authNotice, setAuthNotice] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
   const [view, setView] = useState<View>("dashboard");
   const [triggerCount, setTriggerCount] = useState<3 | 5>(3);
   const [silent, setSilent] = useState(true);
@@ -105,6 +113,38 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const authError = new URLSearchParams(window.location.search).get("authError");
+    const authErrorMessages: Record<string, string> = {
+      google_cancelled: "Google sign-in was cancelled.",
+      google_unavailable: "Google sign-in is not configured on this server yet.",
+      google_account_unprovisioned: "This Google account has not been provisioned for RESCUE. Contact your administrator.",
+      google_failed: "Google sign-in could not be completed. Please try again.",
+    };
+    if (authError && authErrorMessages[authError]) {
+      setAuthNotice(authErrorMessages[authError]);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+    Promise.all([rescueApi.session(), rescueApi.authProviders()])
+      .then(([session, providers]) => {
+        if (cancelled) return;
+        setGoogleEnabled(providers.googleEnabled);
+        if (session.authenticated && session.email) {
+          setAuthState({ status: "authenticated", email: session.email });
+        } else {
+          setAuthState({ status: "unauthenticated" });
+        }
+      })
+      .catch((error: Error) => {
+        if (cancelled) return;
+        setAuthState({ status: "unauthenticated" });
+        setAuthNotice((current) => current || `Can't reach the RESCUE API. Start it with npm run dev:api, then try again. ${error.message}`);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (authState.status !== "authenticated") return;
+    let cancelled = false;
     Promise.all([rescueApi.health(), rescueApi.cases(), rescueApi.responders()])
       .then(([, loadedCases, loadedResponders]) => {
         if (cancelled) return;
@@ -114,10 +154,16 @@ function App() {
         setBackendReady(true);
       })
       .catch((error: Error) => {
-        if (!cancelled) setToast(`Local API unavailable. Start the backend and reload: ${error.message}`);
+        if (cancelled) return;
+        if (error.message === "Sign in to continue.") {
+          setAuthState({ status: "unauthenticated" });
+          setAuthNotice("Your session has expired. Sign in again.");
+          return;
+        }
+        setToast(`Local API unavailable. Start the backend and reload: ${error.message}`);
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [authState.status]);
 
   useEffect(() => {
     if (view !== "control" || !backendReady) return;
@@ -281,6 +327,52 @@ function App() {
     }).catch((error: Error) => setToast(`Could not verify responder profile: ${error.message}`));
   }
 
+  async function signIn(email: string, password: string) {
+    setAuthLoading(true);
+    setAuthNotice("");
+    try {
+      const session = await rescueApi.login(email, password);
+      setAuthState({ status: "authenticated", email: session.email });
+    } catch (error) {
+      setAuthNotice(error instanceof Error ? error.message : "Sign-in failed.");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  function continueWithGoogle() {
+    if (!googleEnabled) {
+      setAuthNotice("Google sign-in is not configured yet. Ask your administrator to configure Google OAuth.");
+      return;
+    }
+    window.location.assign("/api/auth/google");
+  }
+
+  function signOut() {
+    void rescueApi.logout().then(() => {
+      setAuthState({ status: "unauthenticated" });
+      setCases([]);
+      setSelectedId("");
+    }).catch((error: Error) => {
+      setToast(`Could not sign out: ${error.message}`);
+    });
+  }
+
+  if (authState.status === "checking") {
+    return <div className="auth-page"><div className="auth-loading">Checking your session…</div></div>;
+  }
+  if (authState.status === "unauthenticated") {
+    return (
+      <LoginPage
+        onSubmit={signIn}
+        onGoogleClick={continueWithGoogle}
+        googleEnabled={googleEnabled}
+        loading={authLoading}
+        notice={authNotice}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <div className="demo-banner">
@@ -295,10 +387,11 @@ function App() {
         <div className="topbar-right">
           <span className="environment-pill"><span /> Demo environment</span>
           <button className="profile-button" onClick={() => setView("settings")} aria-label="Open profile and settings">
-            <span className="avatar avatar-user">AM</span>
-            <span className="profile-name">Ava Morgan</span>
+            <span className="avatar avatar-user">{authState.email[0].toUpperCase()}</span>
+            <span className="profile-name">{authState.email}</span>
             <span className="chevron">⌄</span>
           </button>
+          <button className="button button-quiet sign-out-button" onClick={signOut}>Sign out</button>
         </div>
       </header>
 
@@ -394,6 +487,77 @@ function App() {
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
+  );
+}
+
+function LoginPage({
+  onSubmit,
+  onGoogleClick,
+  googleEnabled,
+  loading,
+  notice,
+}: {
+  onSubmit: (email: string, password: string) => void;
+  onGoogleClick: () => void;
+  googleEnabled: boolean;
+  loading: boolean;
+  notice: string;
+}) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+
+  function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    onSubmit(email, password);
+  }
+
+  return (
+    <main className="auth-page">
+      <a className="auth-brand" href="/" aria-label="RESCUE home">
+        <span className="brand-mark"><ShieldIcon size={23} /></span>
+        <span className="brand-name">RESCUE<span className="brand-period">.</span></span>
+      </a>
+      <section className="auth-card" aria-labelledby="login-title">
+        <span className="auth-icon"><ShieldIcon size={25} /></span>
+        <div className="eyebrow">WELCOME BACK</div>
+        <h1 id="login-title">Sign in to RESCUE</h1>
+        <p className="auth-description">Use the account provided by your RESCUE administrator.</p>
+        {notice && <div className="auth-error" role="alert">{notice}</div>}
+        <button className="google-signin-button" type="button" onClick={onGoogleClick}>
+          <span className="google-letter" aria-hidden="true">G</span>
+          Continue with Google
+        </button>
+        {!googleEnabled && <p className="google-config-note">Google sign-in is currently unavailable.</p>}
+        <div className="auth-divider"><span>or sign in with email</span></div>
+        <form className="auth-form" onSubmit={submit}>
+          <label htmlFor="login-email">Email address</label>
+          <input
+            id="login-email"
+            type="email"
+            autoComplete="username"
+            required
+            maxLength={254}
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+          <label htmlFor="login-password">Password</label>
+          <input
+            id="login-password"
+            type="password"
+            autoComplete="current-password"
+            required
+            maxLength={128}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+          <button className="auth-submit" type="submit" disabled={loading}>
+            {loading ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+        <p className="auth-footnote">Need access? Contact your RESCUE administrator.</p>
+      </section>
+      <p className="auth-privacy">Private demo access · Accounts are provisioned by an administrator</p>
+    </main>
   );
 }
 
