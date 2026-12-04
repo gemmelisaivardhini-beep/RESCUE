@@ -1,113 +1,180 @@
-export type DangerLevel = "Low" | "Elevated" | "High" | "Critical";
-export type CaseAction = {
-  id: string;
-  at: string;
-  actor: string;
-  label: string;
-};
-export type Responder = {
-  id: string;
-  name: string;
-  role: string;
-  station: string;
-  region: string;
-  availability: string;
-  verified: boolean;
-  kind: "control" | "police" | "emergency";
-  officialId: string;
-};
-export type RescueCase = {
-  id: string;
-  createdAt: string;
-  updatedAt: string;
-  danger: DangerLevel;
-  status: "received" | "acknowledged" | "assigned" | "in-progress" | "resolved";
-  silent: boolean;
-  profileName: string;
-  location: string;
-  trustedContacts: string[];
-  notificationChannels: string[];
-  batteryPercent: number | null;
-  locationConsent: boolean;
-  recordingConsent: boolean;
-  evidenceConsent: boolean;
-  responderId?: string;
-  responderAction: string;
-  policeConfirmed: boolean;
-  officialActionConfirmed: boolean;
-  actions: CaseAction[];
-  chat: { id: string; from: string; text: string; at: string }[];
-};
+import type {
+  AuditEntry,
+  AuthUser,
+  CheckIn,
+  DangerLevel,
+  RescueCase,
+  ResourcesPayload,
+  Responder,
+  TrustedContact,
+  UserProfile,
+  UserRole,
+} from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    credentials: "same-origin",
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },
   });
-  const result = await response.json().catch(() => null) as { error?: string } | null;
+  const result = (await response.json().catch(() => null)) as { error?: string } | null;
   if (!response.ok) {
     throw new Error(result?.error || `Request failed (${response.status}).`);
   }
-  if (result === null) throw new Error("The demo API returned an empty response.");
+  if (result === null) {
+    throw new Error("The server returned an empty response.");
+  }
   return result as T;
 }
 
-const json = (body: unknown): RequestInit => ({
-  method: "POST",
-  body: JSON.stringify(body),
+const json = (method: "POST" | "PUT" | "PATCH" | "DELETE", body?: unknown): RequestInit => ({
+  method,
+  ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 });
 
 export const rescueApi = {
-  session: () => request<{ authenticated: boolean; email?: string }>("/api/auth/session"),
+  session: () =>
+    request<{ authenticated: false } | { authenticated: true; email?: string; user: AuthUser }>(
+      "/api/auth/session",
+    ),
+
   authProviders: () => request<{ googleEnabled: boolean }>("/api/auth/providers"),
-  login: (email: string, password: string) => request<{ authenticated: true; email: string }>(
-    "/api/auth/login",
-    json({ email, password }),
-  ),
-  logout: () => request<{ authenticated: false }>("/api/auth/logout", json({})),
-  health: () => request<{ status: string; mode: string; externalIntegrations: boolean }>("/api/health"),
+
+  register: (body: { name: string; email: string; password: string; role?: UserRole }) =>
+    request<{ authenticated: true; user: AuthUser }>("/api/auth/register", json("POST", body)),
+
+  login: (email: string, password: string) =>
+    request<{ authenticated: true; email?: string; user: AuthUser }>(
+      "/api/auth/login",
+      json("POST", { email, password }),
+    ),
+
+  logout: () => request<{ authenticated: false }>("/api/auth/logout", json("POST", {})),
+
+  health: () => request<{ status: string }>("/api/health"),
+
+  getProfile: () => request<UserProfile>("/api/profile"),
+
+  updateProfile: (body: Partial<Omit<UserProfile, "id" | "email" | "role">>) =>
+    request<UserProfile>("/api/profile", json("PUT", body)),
+
+  getContacts: () => request<TrustedContact[]>("/api/contacts"),
+
+  createContact: (body: {
+    name: string;
+    phone: string;
+    relationship: string;
+    email?: string;
+    isPrimary?: boolean;
+  }) => request<TrustedContact>("/api/contacts", json("POST", body)),
+
+  updateContact: (
+    id: string,
+    body: Partial<{
+      name: string;
+      phone: string;
+      relationship: string;
+      email: string;
+      isPrimary: boolean;
+    }>,
+  ) => request<TrustedContact>(`/api/contacts/${encodeURIComponent(id)}`, json("PATCH", body)),
+
+  deleteContact: (id: string) =>
+    request<{ deleted: true; id: string }>(`/api/contacts/${encodeURIComponent(id)}`, json("DELETE")),
+
+  getCheckIns: () => request<CheckIn[]>("/api/check-ins"),
+
+  createCheckIn: (body: {
+    destination: string;
+    durationMinutes: number;
+    notes?: string;
+    location?: string;
+  }) => request<CheckIn>("/api/check-ins", json("POST", body)),
+
+  extendCheckIn: (id: string, addMinutes: number) =>
+    request<CheckIn>(`/api/check-ins/${encodeURIComponent(id)}/extend`, json("POST", { addMinutes })),
+
+  completeCheckIn: (id: string) =>
+    request<CheckIn>(`/api/check-ins/${encodeURIComponent(id)}/complete`, json("POST", {})),
+
+  escalateCheckIn: (id: string) =>
+    request<{ checkIn: CheckIn; case: RescueCase }>(
+      `/api/check-ins/${encodeURIComponent(id)}/escalate`,
+      json("POST", {}),
+    ),
+
   cases: () => request<RescueCase[]>("/api/cases"),
-  responders: () => request<Responder[]>("/api/responders"),
+
   createCase: (body: {
     danger: DangerLevel;
     silent: boolean;
-    trustedContacts: string[];
-    notificationChannels: string[];
-    locationConsent: boolean;
-    recordingConsent: boolean;
-    evidenceConsent: boolean;
-  }) => request<RescueCase>("/api/cases", json(body)),
-  acknowledge: (caseId: string) => request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/acknowledge`, json({})),
-  assign: (caseId: string, responderId: string) => request<RescueCase>(
-    `/api/cases/${encodeURIComponent(caseId)}/assign`,
-    json({ responderId }),
-  ),
-  confirmPoliceAssignment: (caseId: string) => request<RescueCase>(
-    `/api/cases/${encodeURIComponent(caseId)}/confirm-police-assignment`,
-    json({}),
-  ),
-  setResponderStatus: (caseId: string, status: string) => request<RescueCase>(
-    `/api/cases/${encodeURIComponent(caseId)}/responder-status`,
-    { ...json({ status }), method: "PATCH" },
-  ),
-  confirmPoliceStatus: (caseId: string) => request<RescueCase>(
-    `/api/cases/${encodeURIComponent(caseId)}/confirm-police-status`,
-    json({}),
-  ),
-  sendMessage: (caseId: string, text: string) => request<RescueCase>(
-    `/api/cases/${encodeURIComponent(caseId)}/messages`,
-    json({ text }),
-  ),
-  closeCase: (caseId: string) => request<RescueCase>(
-    `/api/cases/${encodeURIComponent(caseId)}/close`,
-    json({}),
-  ),
-  addResponder: (name: string) => request<Responder>("/api/responders", json({ name })),
-  verifyResponder: (responderId: string) => request<Responder>(
-    `/api/responders/${encodeURIComponent(responderId)}/verify`,
-    json({}),
-  ),
+    trustedContacts?: string[];
+    notificationChannels?: string[];
+    locationConsent?: boolean;
+    recordingConsent?: boolean;
+    evidenceConsent?: boolean;
+    notes?: string;
+    location?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    batteryPercent?: number | null;
+  }) => request<RescueCase>("/api/cases", json("POST", body)),
+
+  updateTelemetry: (
+    caseId: string,
+    body: {
+      location?: string;
+      latitude?: number | null;
+      longitude?: number | null;
+      batteryPercent?: number | null;
+      notes?: string;
+    },
+  ) => request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/telemetry`, json("PATCH", body)),
+
+  acknowledge: (caseId: string) =>
+    request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/acknowledge`, json("POST", {})),
+
+  assign: (caseId: string, responderId: string) =>
+    request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/assign`, json("POST", { responderId })),
+
+  confirmPoliceAssignment: (caseId: string) =>
+    request<RescueCase>(
+      `/api/cases/${encodeURIComponent(caseId)}/confirm-police-assignment`,
+      json("POST", {}),
+    ),
+
+  setResponderStatus: (caseId: string, status: string) =>
+    request<RescueCase>(
+      `/api/cases/${encodeURIComponent(caseId)}/responder-status`,
+      json("PATCH", { status }),
+    ),
+
+  confirmPoliceStatus: (caseId: string) =>
+    request<RescueCase>(
+      `/api/cases/${encodeURIComponent(caseId)}/confirm-police-status`,
+      json("POST", {}),
+    ),
+
+  sendMessage: (caseId: string, text: string) =>
+    request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/messages`, json("POST", { text })),
+
+  closeCase: (caseId: string) =>
+    request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/close`, json("POST", {})),
+
+  responders: () => request<Responder[]>("/api/responders"),
+
+  addResponder: (name: string) => request<Responder>("/api/responders", json("POST", { name })),
+
+  verifyResponder: (responderId: string) =>
+    request<Responder>(`/api/responders/${encodeURIComponent(responderId)}/verify`, json("POST", {})),
+
+  audit: (caseId?: string) =>
+    request<AuditEntry[]>(
+      caseId ? `/api/audit?caseId=${encodeURIComponent(caseId)}` : "/api/audit",
+    ),
+
+  resources: () => request<ResourcesPayload>("/api/resources"),
 };
