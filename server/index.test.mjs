@@ -218,6 +218,7 @@ test("persists profile settings and trusted contacts CRUD with user isolation", 
   const profileGet = await jsonRequest(base, "/api/profile", { cookie: cookieA });
   assert.equal(profileGet.response.status, 200);
   assert.equal(profileGet.data.tapPattern, "3_taps");
+  assert.equal(profileGet.data.consents.shareLocation, false);
   assert.equal(profileGet.data.defaultDangerLevel, "high");
 
   const badProfile = await jsonRequest(base, "/api/profile", {
@@ -290,7 +291,7 @@ test("persists profile settings and trusted contacts CRUD with user isolation", 
   assert.equal((await jsonRequest(base, "/api/contacts", { cookie: cookieA })).data.length, 1);
 });
 
-test("supports safe-walk timed check-ins, extend, complete, and escalation to SOS case", async (t) => {
+test("supports safe-walk timed check-ins, extend, complete, and escalation to RESCUE Alert case", async (t) => {
   const base = await startTestServer(t, { authenticate: false });
   const reg = await jsonRequest(base, "/api/auth/register", {
     method: "POST",
@@ -366,10 +367,15 @@ test("enforces role isolation, telemetry updates, two-way messaging, and scoped 
     cookie: cookieA,
     body: { phone: "+1-555-8821" },
   });
-  await jsonRequest(base, "/api/contacts", {
+  const firstContact = await jsonRequest(base, "/api/contacts", {
     method: "POST",
     cookie: cookieA,
     body: { name: "Sister Lin", phone: "+1-555-1212", relationship: "Sister", isPrimary: true },
+  });
+  await jsonRequest(base, "/api/contacts", {
+    method: "POST",
+    cookie: cookieA,
+    body: { name: "Friend Two", phone: "+1-555-2222", relationship: "Friend" },
   });
 
   const created = await jsonRequest(base, "/api/cases", {
@@ -382,6 +388,7 @@ test("enforces role isolation, telemetry updates, two-way messaging, and scoped 
       latitude: 37.7749,
       longitude: -122.4194,
       batteryPercent: 42,
+      trustedContactIds: [firstContact.data.id],
       notificationChannels: ["push", "sms"],
       locationConsent: true,
       recordingConsent: false,
@@ -392,8 +399,17 @@ test("enforces role isolation, telemetry updates, two-way messaging, and scoped 
   assert.equal(created.data.profileName, "Maya Member");
   assert.equal(created.data.userPhone, "+1-555-8821");
   assert.deepEqual(created.data.trustedContacts, ["Sister Lin"]);
+  assert.deepEqual(created.data.trustedContactDetails, [{
+    name: "Sister Lin",
+    phone: "+1-555-1212",
+    relationship: "Sister",
+    email: "",
+    isPrimary: true,
+  }]);
   assert.equal(created.data.latitude, 37.7749);
   assert.equal(created.data.batteryPercent, 42);
+  assert.ok(created.data.actions.some((entry) => entry.label.includes("local Control Room")));
+  assert.ok(created.data.actions.some((entry) => entry.label.includes("delivery unavailable")));
 
   // Member isolation on GET /api/cases and operator visibility
   const casesA = await jsonRequest(base, "/api/cases", { cookie: cookieA });
@@ -482,7 +498,7 @@ test("enforces role isolation, telemetry updates, two-way messaging, and scoped 
   assert.equal(reopen.response.status, 409);
 });
 
-test("police assignment and movement statuses stay unconfirmed until explicitly verified by operator", async (t) => {
+test("blocks police assignment and confirmation without an official integration", async (t) => {
   const base = await startTestServer(t, { authenticate: true, role: "operator" });
   const created = await jsonRequest(base, "/api/cases", {
     method: "POST",
@@ -504,12 +520,16 @@ test("police assignment and movement statuses stay unconfirmed until explicitly 
   });
   assert.equal(rejectedAssignment.response.status, 409);
 
-  await jsonRequest(base, "/api/responders/police-01/verify", { method: "POST", body: {} });
+  const verification = await jsonRequest(base, "/api/responders/police-01/verify", {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(verification.response.status, 503);
   const assignment = await jsonRequest(base, `/api/cases/${caseId}/assign`, {
     method: "POST",
     body: { responderId: "police-01" },
   });
-  assert.equal(assignment.data.policeConfirmed, false);
+  assert.equal(assignment.response.status, 409);
 
   const prematureStatus = await jsonRequest(base, `/api/cases/${caseId}/responder-status`, {
     method: "PATCH",
@@ -517,24 +537,18 @@ test("police assignment and movement statuses stay unconfirmed until explicitly 
   });
   assert.equal(prematureStatus.response.status, 409);
 
-  await jsonRequest(base, `/api/cases/${caseId}/confirm-police-assignment`, {
+  const assignmentConfirmation = await jsonRequest(base, `/api/cases/${caseId}/confirm-police-assignment`, {
     method: "POST",
     body: {},
   });
-  const statusChange = await jsonRequest(base, `/api/cases/${caseId}/responder-status`, {
-    method: "PATCH",
-    body: { status: "En route" },
-  });
-  assert.equal(statusChange.data.policeConfirmed, true);
-  assert.equal(statusChange.data.officialActionConfirmed, false);
-  assert.equal(statusChange.data.status, "assigned");
+  assert.equal(assignmentConfirmation.response.status, 503);
 
   const confirmation = await jsonRequest(base, `/api/cases/${caseId}/confirm-police-status`, {
     method: "POST",
     body: {},
   });
-  assert.equal(confirmation.data.officialActionConfirmed, true);
-  assert.ok(confirmation.data.actions.some((entry) => entry.label.includes("simulated")));
+  assert.equal(confirmation.response.status, 503);
+  assert.match(confirmation.data.error, /integration is not configured/i);
 });
 
 test("rejects malformed or out-of-range case data", async (t) => {

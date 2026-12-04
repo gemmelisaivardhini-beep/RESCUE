@@ -111,6 +111,7 @@ export const rescueApi = {
   createCase: (body: {
     danger: DangerLevel;
     silent: boolean;
+    trustedContactIds?: string[];
     trustedContacts?: string[];
     notificationChannels?: string[];
     locationConsent?: boolean;

@@ -244,6 +244,7 @@ export function createDatabase(path) {
   ensureColumn(db, "cases", "notes", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "cases", "latitude", "REAL");
   ensureColumn(db, "cases", "longitude", "REAL");
+  ensureColumn(db, "cases", "trusted_contact_details", "TEXT NOT NULL DEFAULT '[]'");
 
   ensureColumn(db, "case_messages", "sender_role", "TEXT NOT NULL DEFAULT 'operator'");
   ensureColumn(db, "audit_log", "user_id", "TEXT");
@@ -382,6 +383,7 @@ function serializeCase(db, row) {
     longitude: row.longitude ?? null,
     notes: row.notes || "",
     trustedContacts: JSON.parse(row.trusted_contacts),
+    trustedContactDetails: JSON.parse(row.trusted_contact_details || "[]"),
     notificationChannels: JSON.parse(row.notification_channels),
     batteryPercent: row.battery_percent,
     locationConsent: Boolean(row.location_consent),
@@ -421,19 +423,40 @@ function requireOperator(req, res, next) {
   return next();
 }
 
-function createSosCase(db, userRow, input = {}) {
+function createRescueAlertCase(db, userRow, input = {}) {
   const settings = parseUserSettings(userRow.settings_json);
-  const persistedNames = db.prepare(`
-    SELECT name FROM trusted_contacts
+  const persistedContacts = db.prepare(`
+    SELECT id, name, phone, relationship, email, is_primary FROM trusted_contacts
     WHERE user_id = ? ORDER BY is_primary DESC, created_at ASC
-  `).all(userRow.id).map((row) => row.name);
+  `).all(userRow.id);
+  const persistedNames = persistedContacts.map((row) => row.name);
 
-  let contacts;
-  if (input.trustedContacts === undefined) {
-    contacts = persistedNames;
+  let selectedContacts;
+  if (input.trustedContactIds !== undefined) {
+    const contactIds = requireStringArray(
+      input.trustedContactIds,
+      "trustedContactIds",
+      new Set(persistedContacts.map((contact) => contact.id)),
+    );
+    selectedContacts = persistedContacts.filter((contact) => contactIds.includes(contact.id));
+  } else if (input.trustedContacts === undefined) {
+    selectedContacts = persistedContacts;
   } else {
-    contacts = requireStringArray(input.trustedContacts, "trustedContacts", new Set(persistedNames));
+    const names = requireStringArray(
+      input.trustedContacts,
+      "trustedContacts",
+      new Set(persistedNames),
+    );
+    selectedContacts = persistedContacts.filter((contact) => names.includes(contact.name));
   }
+  const contacts = selectedContacts.map((contact) => contact.name);
+  const contactDetails = selectedContacts.map((contact) => ({
+      name: contact.name,
+      phone: contact.phone,
+      relationship: contact.relationship,
+      email: contact.email || "",
+      isPrimary: Boolean(contact.is_primary),
+    }));
 
   let channels;
   if (input.notificationChannels === undefined) {
@@ -474,9 +497,9 @@ function createSosCase(db, userRow, input = {}) {
   db.prepare(`
     INSERT INTO cases (
       id, user_id, created_at, updated_at, danger, status, silent, profile_name, user_phone,
-      location, latitude, longitude, notes, trusted_contacts, notification_channels,
+      location, latitude, longitude, notes, trusted_contacts, trusted_contact_details, notification_channels,
       battery_percent, location_consent, recording_consent, evidence_consent, responder_action
-    ) VALUES (?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Alert received')
+    ) VALUES (?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Alert received')
   `).run(
     id,
     userRow.id,
@@ -491,6 +514,7 @@ function createSosCase(db, userRow, input = {}) {
     longitude,
     notes,
     JSON.stringify(contacts),
+    JSON.stringify(contactDetails),
     JSON.stringify(channels),
     batteryPercent,
     Number(locationConsent),
@@ -498,10 +522,8 @@ function createSosCase(db, userRow, input = {}) {
     Number(evidenceConsent),
   );
   recordAudit(db, id, "RESCUE system", "RESCUE Alert created", userRow.id);
-  recordAudit(db, id, "RESCUE system", silent
-    ? "Control Team notification queued discreetly"
-    : "Control Team notification queued", userRow.id);
-  recordAudit(db, id, "RESCUE system", `Trusted-contact notification queued via ${channels.join(", ") || "no selected channels"}`, userRow.id);
+  recordAudit(db, id, "RESCUE system", "Case available in local Control Room (demo only)", userRow.id);
+  recordAudit(db, id, "RESCUE system", `Trusted-contact delivery unavailable; preferences recorded only (${channels.join(", ") || "no channels selected"})`, userRow.id);
   return serializeCase(db, readCaseRow(db, id));
 }
 
@@ -945,7 +967,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
       ? `Safe-Walk escalated (${row.destination}): ${row.notes}`
       : `Safe-Walk escalated for destination: ${row.destination}`;
 
-    const createdCase = createSosCase(db, userRow, {
+    const createdCase = createRescueAlertCase(db, userRow, {
       location: row.location || row.destination,
       notes: escalationNotes,
     });
@@ -974,7 +996,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     const body = requireRecord(req.body);
     const userRow = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
     if (!userRow) fail(404, "User not found.");
-    const created = createSosCase(db, userRow, body);
+    const created = createRescueAlertCase(db, userRow, body);
     res.status(201).json(created);
   });
 
@@ -1036,6 +1058,9 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
   app.post("/api/responders/:id/verify", requireOperator, (req, res) => {
     const responder = db.prepare("SELECT * FROM responders WHERE id = ?").get(req.params.id);
     if (!responder) fail(404, "Responder not found.");
+    if (responder.kind !== "control") {
+      fail(503, "Official emergency-service verification is not configured in this demo.");
+    }
     if (responder.verified) fail(409, "Responder profile is already verified.");
     const officialId = responder.official_id === "Pending" ? "RC-•••-NEW" : responder.official_id;
     const availability = responder.availability === "Pending review" ? "Available" : responder.availability;
@@ -1092,6 +1117,9 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     const responder = db.prepare("SELECT * FROM responders WHERE id = ?").get(responderId);
     if (!responder) fail(404, "Responder not found.");
     if (!responder.verified) fail(409, "Only verified responder profiles may be assigned.");
+    if (responder.kind !== "control") {
+      fail(503, "Official emergency-service contact is not configured; no official service was contacted.");
+    }
     const now = new Date().toISOString();
     const status = row.status === "received" ? "assigned" : row.status;
     db.prepare(`
@@ -1103,21 +1131,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
   });
 
   app.post("/api/cases/:id/confirm-police-assignment", requireOperator, (req, res) => {
-    const row = readCaseRow(db, req.params.id);
-    requireCaseNotResolved(row);
-    const responder = row.responder_id
-      ? db.prepare("SELECT * FROM responders WHERE id = ?").get(row.responder_id)
-      : null;
-    if (!responder || responder.kind !== "police" || !responder.verified) {
-      fail(409, "A verified police profile must be assigned first.");
-    }
-    const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE cases SET police_confirmed = 1, official_action_confirmed = 1,
-      responder_action = 'Assigned', updated_at = ? WHERE id = ?
-    `).run(now, row.id);
-    recordAudit(db, row.id, req.user.name, "Official police assignment confirmed (simulated)", row.user_id);
-    res.json(serializeCase(db, readCaseRow(db, row.id)));
+    fail(503, "Official police integration is not configured; assignment cannot be confirmed.");
   });
 
   app.patch("/api/cases/:id/responder-status", requireOperator, (req, res) => {
@@ -1138,8 +1152,8 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     ]);
     if (!allowed.has(status)) fail(400, "Responder status is not supported.");
     const responder = db.prepare("SELECT * FROM responders WHERE id = ?").get(row.responder_id);
-    if (responder.kind === "police" && !row.police_confirmed) {
-      fail(409, "A verified official police assignment is required first.");
+    if (responder.kind !== "control") {
+      fail(503, "Official emergency-service status is not available in this demo.");
     }
     const isPolice = responder.kind === "police";
     let caseStatus = row.status;
@@ -1155,24 +1169,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
   });
 
   app.post("/api/cases/:id/confirm-police-status", requireOperator, (req, res) => {
-    const row = readCaseRow(db, req.params.id);
-    requireCaseNotResolved(row);
-    const responder = row.responder_id
-      ? db.prepare("SELECT * FROM responders WHERE id = ?").get(row.responder_id)
-      : null;
-    if (!row.police_confirmed || !responder || responder.kind !== "police") {
-      fail(409, "A verified official police assignment is required first.");
-    }
-    const caseStatus = row.responder_action === "Case in progress"
-      ? "in-progress"
-      : row.responder_action === "Case resolved"
-        ? "resolved"
-        : row.status;
-    const now = new Date().toISOString();
-    db.prepare("UPDATE cases SET official_action_confirmed = 1, status = ?, updated_at = ? WHERE id = ?")
-      .run(caseStatus, now, row.id);
-    recordAudit(db, row.id, req.user.name, `Official police status confirmed: ${row.responder_action} (simulated)`, row.user_id);
-    res.json(serializeCase(db, readCaseRow(db, row.id)));
+    fail(503, "Official police status integration is not configured; no status can be confirmed.");
   });
 
   app.post("/api/cases/:id/messages", (req, res) => {

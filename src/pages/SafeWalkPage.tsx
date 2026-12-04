@@ -64,7 +64,7 @@ export function SafeWalkPage({
     void rescueApi
       .escalateCheckIn(activeCheckIn.id)
       .then(async ({ case: createdCase }) => {
-        onToast("Safe-Walk timer expired — SOS alert triggered automatically.");
+        onToast("Safe-Walk timer expired — RESCUE Alert case created.");
         await onRefreshCheckIns();
         onEscalatedCase(createdCase);
       })
@@ -138,7 +138,7 @@ export function SafeWalkPage({
     try {
       const { case: createdCase } = await rescueApi.escalateCheckIn(id);
       await onRefreshCheckIns();
-      onToast("SOS alert triggered from Safe-Walk.");
+      onToast("RESCUE Alert case created from Safe-Walk.");
       onEscalatedCase(createdCase);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not escalate Safe-Walk.");
@@ -160,7 +160,7 @@ export function SafeWalkPage({
           </h1>
           <p>
             Share your route and expected arrival time. If the timer reaches zero, RESCUE
-            automatically opens an SOS alert.
+            automatically creates a RESCUE Alert case.
           </p>
         </div>
       </div>
@@ -181,7 +181,7 @@ export function SafeWalkPage({
 
               <div className="safewalk-timer-display" aria-live="polite">
                 <div style={{ fontSize: 13, opacity: 0.85, marginBottom: 4 }}>
-                  TIME REMAINING BEFORE AUTO-SOS
+                  TIME REMAINING BEFORE RESCUE ALERT
                 </div>
                 <div className="safewalk-clock">
                   {mins}:{secs}
@@ -229,7 +229,7 @@ export function SafeWalkPage({
                     onClick={() => handleEscalate(activeCheckIn.id)}
                   >
                     <Icon name="alert" size={16} />
-                    {busyAction === "escalate" ? "Triggering…" : "Trigger SOS Now"}
+                    {busyAction === "escalate" ? "Creating…" : "Create RESCUE Alert"}
                   </button>
                 </div>
               </div>
@@ -361,7 +361,7 @@ export function SafeWalkPage({
                       {item.status === "safe"
                         ? "Arrived safe"
                         : item.status === "escalated"
-                          ? "Escalated to SOS"
+                          ? "RESCUE Alert created"
                           : "Active"}
                     </span>
                   </div>

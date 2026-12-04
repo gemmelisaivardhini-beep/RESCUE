@@ -95,6 +95,14 @@ export type Responder = {
   phone?: string;
 };
 
+export type TrustedContactSnapshot = {
+  name: string;
+  phone: string;
+  relationship: string;
+  email: string;
+  isPrimary: boolean;
+};
+
 export type RescueCase = {
   id: string;
   userId?: string;
@@ -110,6 +118,7 @@ export type RescueCase = {
   longitude: number | null;
   notes: string;
   trustedContacts: string[];
+  trustedContactDetails: TrustedContactSnapshot[];
   notificationChannels: string[];
   batteryPercent: number | null;
   locationConsent: boolean;

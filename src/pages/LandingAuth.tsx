@@ -137,9 +137,10 @@ export function LandingAuth({
                   Calm, immediate support <span>on your terms.</span>
                 </h1>
                 <p className="landing-lead">
-                  RESCUE brings discreet SOS alerts, Safe-Walk timed check-ins, trusted circle
+                  RESCUE brings discreet RESCUE Alert cases, Safe-Walk timed check-ins, trusted circle
                   coordination, 24/7 verified helplines, and instant Quick Exit privacy together in
-                  one supportive space built for women.
+                  one supportive space built for women. This is a local demo; external alerts are
+                  not delivered.
                 </p>
 
                 <div className="landing-cta-row">
@@ -165,10 +166,10 @@ export function LandingAuth({
                     <span className="feature-tile-icon">
                       <ShieldIcon size={18} />
                     </span>
-                    <h3>Discreet SOS Shield</h3>
+                    <h3>RESCUE Alert Shield</h3>
                     <p>
-                      Rapid-tap activation with silent mode, live GPS/battery telemetry, and
-                      two-way responder chat.
+                      Rapid-tap activation, silent mode, consent-based location sharing, and local
+                      demo chat.
                     </p>
                   </div>
                   <div className="feature-tile">
@@ -177,7 +178,7 @@ export function LandingAuth({
                     </span>
                     <h3>Safe-Walk Timer</h3>
                     <p>
-                      Set your route and arrival time. Automatic SOS escalation triggers if you
+                      Set your route and arrival time. A RESCUE Alert case is created if you
                       don&apos;t check in safely.
                     </p>
                   </div>
@@ -281,7 +282,7 @@ export function LandingAuth({
                             aria-pressed={role === "member"}
                           >
                             <strong>Personal Safety</strong>
-                            <span>SOS, Safe-Walk &amp; Circle</span>
+                            <span>RESCUE Alert, Safe-Walk &amp; Circle</span>
                           </button>
                           <button
                             type="button"

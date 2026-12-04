@@ -1,6 +1,8 @@
 # RESCUE Alert local demo
 
-This React + TypeScript frontend connects to a local Express API backed by SQLite. Sign-in is required; accounts are provisioned by an administrator rather than through public registration. Cases, responder profiles, chat messages, audit events, accounts, and sessions persist on the machine running the demo.
+This React + TypeScript frontend connects to a local Express API backed by SQLite. Sign-in is required; accounts are provisioned by an administrator rather than through public registration. Cases, trusted-contact snapshots, responder profiles, chat messages, audit events, accounts, and sessions persist on the machine running the demo.
+
+The member dashboard supports a 3-tap RESCUE Alert trigger (default, within 3 seconds) or an optional 5-tap trigger (within 5 seconds), haptic feedback when the browser supports it, and a 3-second cancellation window. Phone power-button presses cannot be detected by this browser app. Alert cases appear in the local RESCUE Control Room and can be acknowledged and discussed using the local app.
 
 ## Requirements
 
@@ -61,13 +63,13 @@ Run the API tests with `npm run test:api` and build/type-check the frontend with
 - `POST /api/auth/login`, `/api/auth/logout`
 - `GET /api/auth/google`, `/api/auth/google/callback` (when configured)
 - `POST /api/cases`, `/api/cases/:id/acknowledge`, `/api/cases/:id/assign`
-- Responder verification and police-assignment/status confirmation demo workflows
+- Local Control Team responder verification and assignment; police/emergency-service operations are unavailable without an official integration
 - Responder status, messages, case close, and audit-event persistence
 
 The API binds to loopback, restricts browser origins to the local Vite origin, applies security headers, limits request size/rate, and validates request fields.
 
 ## Safety and production boundary
 
-This is **not production-ready**. Although the local demo requires an account to sign in, all signed-in users share the same demo data; there is no per-user data isolation, role-based access control, account recovery, encrypted database storage, or production-grade operational control. The local admin/profile-verification controls are simulations, not secure approvals. Do not expose this service to a network or use real personal, location, medical, responder, or emergency data. The local SQLite database is not encrypted and is intended only for fake demo data.
+This is **not production-ready**. Although the local demo requires an account to sign in, all signed-in users share the same demo data; there is no per-user data isolation, role-based access control, account recovery, encrypted database storage, or production-grade operational control. Responder verification and the local audit log are simulations, not secure approvals or tamper-resistant records. Do not expose this service to a network or use real personal, location, medical, responder, or emergency data. The local SQLite database is not encrypted and is intended only for fake demo data.
 
-No push, SMS, WhatsApp, phone, live location, battery, recording, evidence capture, or official police/emergency-service integration is implemented. No emergency services are contacted. A production system requires security and privacy review, authenticated/authorized identities, encrypted storage and transport, consent and retention policies, operational monitoring, and approved official integrations before it can be used in real incidents.
+Push, SMS, WhatsApp, and in-app audio calls are not integrated; selecting notification channels only saves preferences and does not send anything. With explicit location consent and browser permission, the member's browser can share location updates with this local API while a case is active; this is not an external monitoring service. Battery reporting depends on browser support. Audio recording and photo/video capture are not implemented, even when their consent preferences are selected. Police and emergency-service verification, assignment, and status confirmation are blocked unless an official integration is configured; the RESCUE Alert status must not be interpreted as a police notification. No emergency services or trusted contacts are contacted by this demo. A production system requires security and privacy review, authenticated/authorized identities, encrypted storage and transport, consent and retention policies, operational monitoring, verified local-service data, and approved official integrations before it can be used in real incidents.

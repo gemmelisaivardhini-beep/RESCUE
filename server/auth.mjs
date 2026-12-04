@@ -19,7 +19,7 @@ export const DEFAULT_USER_SETTINGS = {
   silentAlert: true,
   defaultDangerLevel: "high",
   notifyChannels: { push: true, sms: true, whatsapp: false },
-  consents: { shareLocation: true, captureAudio: false, capturePhoto: false },
+  consents: { shareLocation: false, captureAudio: false, capturePhoto: false },
   quickExitUrl: "",
 };
 

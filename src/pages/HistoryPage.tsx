@@ -20,20 +20,20 @@ export function HistoryPage({
           <h1>
             Safety History<span>.</span>
           </h1>
-          <p>Review your past SOS cases, message transcripts, and Safe-Walk check-ins.</p>
+          <p>Review your past RESCUE Alert cases, message transcripts, and Safe-Walk check-ins.</p>
         </div>
       </div>
 
       <div className="two-col-grid">
         <section className="card panel">
           <div>
-            <div className="eyebrow">SOS ALERTS</div>
+            <div className="eyebrow">RESCUE ALERTS</div>
             <h2 style={{ margin: "4px 0 0", fontSize: 20 }}>Past &amp; Current Cases ({cases.length})</h2>
           </div>
 
           {cases.length === 0 ? (
             <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 14 }}>
-              No SOS alerts recorded on your account.
+              No RESCUE Alert cases recorded on your account.
             </p>
           ) : (
             <div style={{ display: "grid", gap: 12 }}>
@@ -201,7 +201,7 @@ export function HistoryPage({
                       {item.status === "safe"
                         ? "Completed safely"
                         : item.status === "escalated"
-                          ? "Escalated to SOS"
+                          ? "RESCUE Alert created"
                           : "Active"}
                     </span>
                   </div>

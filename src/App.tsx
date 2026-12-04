@@ -55,6 +55,7 @@ export default function App() {
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [contacts, setContacts] = useState<TrustedContact[]>([]);
+  const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [checkIns, setCheckIns] = useState<CheckIn[]>([]);
   const [cases, setCases] = useState<RescueCase[]>([]);
   const [responders, setResponders] = useState<Responder[]>([]);
@@ -62,7 +63,7 @@ export default function App() {
 
   const [silent, setSilent] = useState(true);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [sosNotes, setSosNotes] = useState("");
+  const [alertNotes, setAlertNotes] = useState("");
   const [tapCount, setTapCount] = useState(0);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [telemetry, setTelemetry] = useState<DeviceTelemetry>({
@@ -139,7 +140,7 @@ export default function App() {
     };
   }, []);
 
-  const refreshTelemetry = useCallback(async (allowLocation = true) => {
+  const refreshTelemetry = useCallback(async (allowLocation = false) => {
     setRefreshingTelemetry(true);
     try {
       const next = await readDeviceTelemetry(allowLocation);
@@ -162,6 +163,7 @@ export default function App() {
     setProfile(loadedProfile);
     setSilent(loadedProfile.silentAlert);
     setContacts(loadedContacts);
+    setSelectedContactIds(loadedContacts.map((contact) => contact.id));
     setCheckIns(loadedCheckIns);
     setCases(loadedCases);
     setResponders(loadedResponders);
@@ -194,7 +196,48 @@ export default function App() {
     [cases],
   );
 
-  // Live polling for active SOS case (member dashboard) or operator Control Room
+  useEffect(() => {
+    if (
+      !activeMemberCase?.locationConsent ||
+      !profile?.consents.shareLocation ||
+      !("geolocation" in navigator)
+    ) return;
+
+    let lastUpdateAt = 0;
+    let failureReported = false;
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const now = Date.now();
+        if (now - lastUpdateAt < 15_000) return;
+        lastUpdateAt = now;
+        const latitude = Number(position.coords.latitude.toFixed(5));
+        const longitude = Number(position.coords.longitude.toFixed(5));
+        const location = `GPS ${latitude}, ${longitude} (±${Math.round(position.coords.accuracy)}m)`;
+        void rescueApi
+          .updateTelemetry(activeMemberCase.id, { location, latitude, longitude })
+          .then((updated) => {
+            setCases((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          })
+          .catch((error: Error) => {
+            if (!failureReported) {
+              failureReported = true;
+              setToast(`Live location update failed: ${error.message}`);
+            }
+          });
+      },
+      (error) => {
+        if (!failureReported) {
+          failureReported = true;
+          setToast(`Live location unavailable: ${error.message}`);
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
+
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [activeMemberCase?.id, activeMemberCase?.locationConsent, profile?.consents.shareLocation]);
+
+  // Refresh open cases for the member dashboard and Control Room.
   useEffect(() => {
     if (authState.status !== "authenticated") return;
     const shouldPoll =
@@ -220,7 +263,7 @@ export default function App() {
     };
   }, [authState, view, activeMemberCase]);
 
-  // 3-second cancelable SOS countdown
+  // Three-second cancelable RESCUE Alert countdown.
   useEffect(() => {
     if (countdown === null) return;
     if (countdown === 0) {
@@ -235,7 +278,7 @@ export default function App() {
 
       const combinedNotes = [
         selectedTags.length > 0 ? `Tags: ${selectedTags.join(", ")}` : "",
-        sosNotes.trim(),
+        alertNotes.trim(),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -244,9 +287,9 @@ export default function App() {
         .createCase({
           danger: toCaseDanger(profile?.defaultDangerLevel),
           silent,
-          trustedContacts: contacts.map((c) => c.name),
+          trustedContactIds: selectedContactIds,
           notificationChannels,
-          locationConsent: profile?.consents.shareLocation ?? true,
+          locationConsent: profile?.consents.shareLocation ?? false,
           recordingConsent: profile?.consents.captureAudio ?? false,
           evidenceConsent: profile?.consents.capturePhoto ?? false,
           notes: combinedNotes || undefined,
@@ -259,8 +302,8 @@ export default function App() {
           setCases((prev) => [created, ...prev]);
           setSelectedCaseId(created.id);
           setSelectedTags([]);
-          setSosNotes("");
-          setToast("RESCUE Alert sent. Live support chat is open below.");
+          setAlertNotes("");
+          setToast("RESCUE Alert created in this local demo. External notifications are not configured.");
         })
         .catch((error: Error) => {
           setToast(`Could not send alert: ${error.message}`);
@@ -272,7 +315,7 @@ export default function App() {
       setCountdown((prev) => (prev === null ? null : prev - 1));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [countdown, profile, contacts, silent, selectedTags, sosNotes, telemetry]);
+  }, [countdown, profile, selectedContactIds, contacts, silent, selectedTags, alertNotes, telemetry]);
 
   useEffect(() => {
     if (!toast) return;
@@ -286,7 +329,7 @@ export default function App() {
     const windowMs = required === 5 ? 5000 : 3000;
     const now = Date.now();
     const recent = tapTimes.current.filter((t) => now - t <= windowMs);
-    if (recent.length > 0 && now - recent[recent.length - 1] < 110) {
+    if (recent.length > 0 && now - recent[recent.length - 1] < 180) {
       return;
     }
     recent.push(now);
@@ -314,19 +357,18 @@ export default function App() {
 
   async function handleToggleSilent() {
     const nextSilent = !silent;
-    setSilent(nextSilent);
-    if (profile) {
-      try {
-        const updated = await rescueApi.updateProfile({ silentAlert: nextSilent });
-        setProfile(updated);
-      } catch {
-        // Keep local toggle responsive
-      }
+    if (!profile) return;
+    try {
+      const updated = await rescueApi.updateProfile({ silentAlert: nextSilent });
+      setProfile(updated);
+      setSilent(updated.silentAlert);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Could not update Silent Alert.");
     }
   }
 
   async function handleRefreshCaseLocation(item: RescueCase) {
-    const latest = await refreshTelemetry(profile?.consents.shareLocation ?? true);
+    const latest = await refreshTelemetry(profile?.consents.shareLocation ?? false);
     try {
       const updated = await rescueApi.updateTelemetry(item.id, {
         location: latest.locationLabel,
@@ -367,6 +409,7 @@ export default function App() {
       setAuthState({ status: "unauthenticated" });
       setProfile(null);
       setContacts([]);
+      setSelectedContactIds([]);
       setCheckIns([]);
       setCases([]);
       setSelectedCaseId("");
@@ -429,10 +472,7 @@ export default function App() {
   const activeCheckInCount = checkIns.filter((c) => c.status === "active").length;
   const openCasesCount = cases.filter((c) => c.status !== "resolved").length;
   const activeResponder = responders.find((r) => r.id === activeMemberCase?.responderId);
-  const visibleResponder =
-    activeResponder && (activeResponder.kind !== "police" || activeMemberCase?.policeConfirmed)
-      ? activeResponder
-      : undefined;
+  const visibleResponder = activeResponder?.kind === "control" ? activeResponder : undefined;
 
   const navItems: { id: View; label: string; icon: IconName; badge?: number }[] = [
     { id: "dashboard", label: "My Safety", icon: "home" },
@@ -580,6 +620,14 @@ export default function App() {
               user={user}
               profile={profile}
               contacts={contacts}
+              selectedContactIds={selectedContactIds}
+              onToggleContact={(contactId) =>
+                setSelectedContactIds((prev) =>
+                  prev.includes(contactId)
+                    ? prev.filter((id) => id !== contactId)
+                    : [...prev, contactId],
+                )
+              }
               activeCase={activeMemberCase}
               activeResponder={visibleResponder}
               telemetry={telemetry}
@@ -595,8 +643,8 @@ export default function App() {
                   prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
                 )
               }
-              sosNotes={sosNotes}
-              onChangeSosNotes={setSosNotes}
+              alertNotes={alertNotes}
+              onChangeAlertNotes={setAlertNotes}
               tapCount={tapCount}
               countdown={countdown}
               onShieldTap={handleShieldTap}
@@ -632,6 +680,7 @@ export default function App() {
               onRefreshContacts={async () => {
                 const latest = await rescueApi.getContacts();
                 setContacts(latest);
+                setSelectedContactIds(latest.map((contact) => contact.id));
               }}
               onToast={setToast}
             />
@@ -676,8 +725,9 @@ export default function App() {
           <footer className="page-footer">
             <span>RESCUE · Women&apos;s Safety &amp; Support</span>
             <span>
-              RESCUE supports rapid check-ins, responder coordination, and trusted circle alerts.
-              In immediate life-threatening danger, call local emergency services directly.
+              RESCUE Alert connects you to the RESCUE Control Team and trusted contacts. External
+              notifications and official emergency-service integrations are not configured in this
+              demo. In immediate life-threatening danger, call local emergency services directly.
             </span>
           </footer>
         </main>

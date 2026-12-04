@@ -30,7 +30,7 @@ export function SettingsPage({
     profile?.notifyChannels ?? { push: true, sms: true, whatsapp: false },
   );
   const [consents, setConsents] = useState<PrivacyConsents>(
-    profile?.consents ?? { shareLocation: true, captureAudio: false, capturePhoto: false },
+    profile?.consents ?? { shareLocation: false, captureAudio: false, capturePhoto: false },
   );
   const [saving, setSaving] = useState(false);
 
@@ -82,7 +82,7 @@ export function SettingsPage({
             Profile &amp; Settings<span>.</span>
           </h1>
           <p>
-            Configure your personal details, SOS activation shortcut, alert channels, and privacy
+            Configure your personal details, RESCUE Alert trigger, delivery preferences, and privacy
             consents.
           </p>
         </div>
@@ -143,7 +143,7 @@ export function SettingsPage({
               <span className="card-icon rose">
                 <ShieldIcon size={18} />
               </span>
-              <h2 style={{ margin: 0, fontSize: 18 }}>SOS Activation &amp; Priority</h2>
+              <h2 style={{ margin: 0, fontSize: 18 }}>RESCUE Alert Activation &amp; Priority</h2>
             </div>
 
             <div className="field-group">
@@ -155,7 +155,7 @@ export function SettingsPage({
                   onClick={() => setTapPattern("3_taps")}
                   aria-pressed={tapPattern === "3_taps"}
                 >
-                  <strong>3 rapid taps</strong>
+                  <strong>3 rapid taps · Default</strong>
                   <span style={{ fontSize: 13, color: "var(--slate-600)" }}>Within 3 seconds</span>
                 </button>
                 <button
@@ -166,7 +166,7 @@ export function SettingsPage({
                 >
                   <strong>5 rapid taps</strong>
                   <span style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                    Within 5 seconds · extra pocket-safety
+                    Within 5 seconds · high-security trigger
                   </span>
                 </button>
               </div>
@@ -175,7 +175,7 @@ export function SettingsPage({
             <div className="silent-row">
               <div>
                 <strong>Silent Alert default</strong>
-                <span>Notify Control Team quietly without audible alarm tones</span>
+                <span>Create the local case discreetly; no loud sound or external delivery</span>
               </div>
               <button
                 type="button"
@@ -190,7 +190,7 @@ export function SettingsPage({
             </div>
 
             <div className="field-group">
-              <label htmlFor="prof-danger">Default SOS priority level</label>
+              <label htmlFor="prof-danger">Default RESCUE Alert danger level</label>
               <select
                 id="prof-danger"
                 className="field-select"
@@ -200,7 +200,7 @@ export function SettingsPage({
                 }
               >
                 <option value="high">High — Urgent support needed</option>
-                <option value="critical">Critical — Immediate emergency escalation</option>
+                <option value="critical">Critical — Immediate support requested</option>
               </select>
             </div>
           </section>
@@ -217,9 +217,9 @@ export function SettingsPage({
 
             {(
               [
-                { key: "push", title: "In-app & Push Alert", detail: "Instant notification across active RESCUE sessions" },
-                { key: "sms", title: "SMS Text Alert", detail: "Send location link and alert summary to trusted contacts" },
-                { key: "whatsapp", title: "WhatsApp Message", detail: "Optional messaging channel when available" },
+                { key: "push", title: "Push notification preference", detail: "Saved only; push delivery is not configured in this demo" },
+                { key: "sms", title: "SMS preference", detail: "Saved only; SMS delivery is not configured in this demo" },
+                { key: "whatsapp", title: "WhatsApp preference", detail: "Saved only; WhatsApp delivery is not configured in this demo" },
               ] as const
             ).map((ch) => (
               <label className="consent-row" key={ch.key}>
@@ -252,7 +252,8 @@ export function SettingsPage({
                   Share live location during active cases
                 </strong>
                 <span style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                  Automatically pauses as soon as you tap &ldquo;I&apos;m Safe — End Alert&rdquo;.
+                  Requires browser permission; shares only with this local demo and stops when the
+                  alert ends or you turn consent off.
                 </span>
               </span>
               <input
@@ -267,10 +268,10 @@ export function SettingsPage({
             <label className="consent-row">
               <span>
                 <strong style={{ display: "block", fontSize: 14 }}>
-                  Allow optional audio recording consent
+                  Audio recording consent preference
                 </strong>
                 <span style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                  Marks consent preference for responder support workflows.
+                  Stored as a preference only; audio recording is not available in this demo.
                 </span>
               </span>
               <input
@@ -285,10 +286,10 @@ export function SettingsPage({
             <label className="consent-row">
               <span>
                 <strong style={{ display: "block", fontSize: 14 }}>
-                  Allow optional photo/video evidence consent
+                  Photo/video evidence consent preference
                 </strong>
                 <span style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                  Stays off unless you explicitly opt in here.
+                  Stays off unless you explicitly opt in; evidence capture is not available in this demo.
                 </span>
               </span>
               <input
@@ -306,9 +307,10 @@ export function SettingsPage({
             </button>
 
             <p style={{ margin: 0, fontSize: 12, color: "var(--slate-500)" }}>
-              Safety note: RESCUE connects you to trained support responders and your trusted
-              contacts. If you are in immediate physical danger, call local emergency services
-              directly.
+              Safety note: this local demo does not send push, SMS, or WhatsApp messages and has no
+              official emergency-service integration. It never indicates police have been contacted
+              without verified official confirmation. If you are in immediate physical danger,
+              call local emergency services directly.
             </p>
           </section>
         </div>

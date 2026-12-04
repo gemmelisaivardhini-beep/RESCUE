@@ -104,7 +104,7 @@ export function TrustedCirclePage({
             Trusted Circle<span>.</span>
           </h1>
           <p>
-            Manage the people RESCUE notifies during an alert and keep them one tap away by phone.
+            Manage the people you select as trusted contacts and keep them one tap away by phone.
           </p>
         </div>
       </div>
@@ -115,7 +115,8 @@ export function TrustedCirclePage({
             <div className="card panel">
               <strong>No trusted contacts added yet.</strong>
               <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 14 }}>
-                Add someone you trust using the form so they can be notified when you send an SOS.
+                Add someone you trust to include in a RESCUE Alert case. Contact notifications are
+                not delivered by this local demo.
               </p>
             </div>
           ) : (

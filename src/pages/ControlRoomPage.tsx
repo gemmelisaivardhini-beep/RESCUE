@@ -40,15 +40,23 @@ export function ControlRoomPage({
 
   const orderedCases = [...cases].sort((a, b) => {
     const severity = { Critical: 0, High: 1, Elevated: 2, Low: 3 };
+    if ((a.status === "resolved") !== (b.status === "resolved")) {
+      return a.status === "resolved" ? 1 : -1;
+    }
     return (
       severity[a.danger] - severity[b.danger] ||
-      new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
     );
   });
 
   const selected = orderedCases.find((item) => item.id === selectedId) ?? orderedCases[0];
   const selectedResponder = responders.find((item) => item.id === selected?.responderId);
-  const verifiedResponders = responders.filter((item) => item.verified);
+  const acknowledgement = selected?.actions.find(
+    (action) => action.label === "Control Team acknowledged the alert",
+  );
+  const verifiedResponders = responders.filter(
+    (item) => item.verified && item.kind === "control",
+  );
 
   useEffect(() => {
     if (tab !== "audit") return;
@@ -119,7 +127,10 @@ export function ControlRoomPage({
           <h1>
             RESCUE Control Room<span>.</span>
           </h1>
-          <p>Triage active alerts, coordinate verified responders, and communicate with members.</p>
+          <p>
+            Triage local demo alerts, coordinate support, and communicate with members. No external
+            notifications or official emergency-service integration is configured.
+          </p>
         </div>
         <div className="duration-chips" role="tablist" aria-label="Control Room sections">
           <button
@@ -150,9 +161,9 @@ export function ControlRoomPage({
         <>
           {orderedCases.length === 0 ? (
             <div className="card panel">
-              <strong>No active or recorded SOS cases.</strong>
+              <strong>No active or recorded RESCUE Alert cases.</strong>
               <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 14 }}>
-                New SOS alerts and escalated Safe-Walk timers appear here automatically via live
+                New RESCUE Alerts and escalated Safe-Walk timers appear here via 5-second local
                 polling.
               </p>
             </div>
@@ -165,7 +176,7 @@ export function ControlRoomPage({
                     <h2 style={{ fontSize: 18 }}>Alert Queue</h2>
                   </div>
                   <span className="status-pill">
-                    <span className="status-dot green" /> Polling 5s
+                    <span className="status-dot green" /> Updates every 5s
                   </span>
                 </div>
                 <div className="queue-list">
@@ -186,7 +197,12 @@ export function ControlRoomPage({
                         {item.id} · {item.status}
                       </span>
                       <span style={{ fontSize: 12, color: "var(--slate-500)" }}>
-                        {formatTimeLabel(item.createdAt)} · {item.location}
+                        Waiting{" "}
+                        {Math.max(
+                          0,
+                          Math.floor((Date.now() - new Date(item.createdAt).getTime()) / 60_000),
+                        )}{" "}
+                        min · {formatTimeLabel(item.createdAt)} · {item.location}
                       </span>
                     </button>
                   ))}
@@ -209,7 +225,22 @@ export function ControlRoomPage({
                     <div className="case-summary">
                       <div className="case-stat">
                         <small>Location</small>
-                        <strong>{selected.location}</strong>
+                        <strong>
+                          {selected.location}
+                          {selected.latitude !== null && selected.longitude !== null && (
+                            <>
+                              {" · "}
+                              <a
+                                href={`https://maps.google.com/?q=${selected.latitude},${selected.longitude}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Open coordinates in external Google Maps"
+                              >
+                                Open external map
+                              </a>
+                            </>
+                          )}
+                        </strong>
                       </div>
                       <div className="case-stat">
                         <small>Member Phone</small>
@@ -224,12 +255,31 @@ export function ControlRoomPage({
                         </strong>
                       </div>
                       <div className="case-stat">
-                        <small>Trusted Contacts</small>
+                        <small>Trusted Contacts · not notified by demo</small>
                         <strong>
-                          {selected.trustedContacts.length
-                            ? selected.trustedContacts.join(", ")
+                          {selected.trustedContactDetails.length
+                            ? selected.trustedContactDetails
+                                .map((contact) =>
+                                  `${contact.name} (${contact.relationship}) · ${contact.phone}${
+                                    contact.email ? ` · ${contact.email}` : ""
+                                  }`,
+                                )
+                                .join(", ")
+                            : selected.trustedContacts.length
+                              ? selected.trustedContacts.join(", ")
                             : "None"}
                         </strong>
+                      </div>
+                      <div className="case-stat">
+                        <small>Alert taken by</small>
+                        <strong>{acknowledgement?.actor ?? "Awaiting acknowledgement"}</strong>
+                        {acknowledgement && (
+                          <small>Acknowledged {formatTimeLabel(acknowledgement.at)}</small>
+                        )}
+                      </div>
+                      <div className="case-stat">
+                        <small>Assigned support member</small>
+                        <strong>{selectedResponder?.name ?? "Not assigned"}</strong>
                       </div>
                     </div>
 
@@ -267,7 +317,7 @@ export function ControlRoomPage({
                           href={`tel:${selected.userPhone.replace(/[^\d+]/g, "")}`}
                         >
                           <Icon name="phone" size={14} />
-                          Call Member
+                          Call Member (phone app)
                         </a>
                       )}
                       {selected.status !== "resolved" && (
@@ -282,6 +332,10 @@ export function ControlRoomPage({
                         </button>
                       )}
                     </div>
+                    <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 12 }}>
+                      Police and emergency-service escalation is unavailable until an approved
+                      official integration is configured.
+                    </p>
 
                     <div className="two-col-grid">
                       <div className="field-group">
@@ -317,7 +371,7 @@ export function ControlRoomPage({
                           disabled={
                             selected.status === "resolved" ||
                             !selected.responderId ||
-                            (selectedResponder?.kind === "police" && !selected.policeConfirmed)
+                            selectedResponder?.kind !== "control"
                           }
                           value={selected.responderAction}
                           onChange={(event) =>
@@ -350,21 +404,10 @@ export function ControlRoomPage({
                         }}
                       >
                         <span style={{ fontSize: 13, color: "var(--amber-700)" }}>
-                          Police assignment requires official verification before displaying to
-                          member.
+                          Police dispatch is unavailable: this demo has no approved official
+                          integration. This record does not contact police.
                         </span>
-                        <button
-                          type="button"
-                          className="button button-warning button-small"
-                          onClick={() =>
-                            runCaseAction(
-                              rescueApi.confirmPoliceAssignment(selected.id),
-                              "Police assignment confirmed.",
-                            )
-                          }
-                        >
-                          Confirm Police Assignment
-                        </button>
+                        <span className="status-pill">Official channel unavailable</span>
                       </div>
                     )}
 
@@ -384,20 +427,9 @@ export function ControlRoomPage({
                           }}
                         >
                           <span style={{ fontSize: 13, color: "var(--amber-700)" }}>
-                            Confirm updated police status before member sees it.
+                            Official police status cannot be verified in this demo.
                           </span>
-                          <button
-                            type="button"
-                            className="button button-warning button-small"
-                            onClick={() =>
-                              runCaseAction(
-                                rescueApi.confirmPoliceStatus(selected.id),
-                                "Police status confirmed.",
-                              )
-                            }
-                          >
-                            Confirm Police Status
-                          </button>
+                          <span className="status-pill">Official channel unavailable</span>
                         </div>
                       )}
                   </div>
@@ -498,7 +530,9 @@ export function ControlRoomPage({
                       {r.role} · {r.station} ({r.officialId})
                     </div>
                   </div>
-                  {r.verified ? (
+                  {r.kind !== "control" ? (
+                    <span className="status-pill">Official integration unavailable</span>
+                  ) : r.verified ? (
                     <span className="verified-badge">
                       <Icon name="check" size={12} /> Verified
                     </span>

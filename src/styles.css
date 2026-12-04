@@ -849,7 +849,7 @@ h1, h2, h3, h4, p {
   background: var(--rose-100);
 }
 
-/* ---------- SOS Panic Shield Hero ---------- */
+/* ---------- RESCUE Alert Shield Hero ---------- */
 .alert-hero {
   position: relative;
   display: grid;
@@ -933,6 +933,36 @@ h1, h2, h3, h4, p {
   border-color: var(--plum-900);
   background: var(--plum-900);
   color: #fff;
+}
+
+.alert-contact-picker {
+  display: grid;
+  gap: 7px;
+  max-width: 460px;
+  max-height: 150px;
+  overflow: auto;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+}
+
+.alert-contact-picker > span,
+.alert-contact-picker small {
+  color: var(--slate-600);
+}
+
+.alert-contact-picker label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.alert-contact-picker label > span {
+  display: grid;
+  gap: 2px;
 }
 
 .hero-action {
@@ -1241,6 +1271,18 @@ h1, h2, h3, h4, p {
   background: var(--safe-100);
   color: var(--safe-700);
   font-weight: 600;
+}
+
+.case-stage.unavailable {
+  border-style: dashed;
+  color: var(--slate-500);
+}
+
+.stage-note {
+  display: inline-block;
+  color: var(--slate-500);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .stage-mark {
