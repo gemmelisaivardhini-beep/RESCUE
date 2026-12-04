@@ -12,6 +12,17 @@ const scryptOptions = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const dummySalt = Buffer.alloc(16);
 const dummyHash = Buffer.alloc(passwordLength);
 
+export const VALID_ROLES = new Set(["member", "operator"]);
+
+export const DEFAULT_USER_SETTINGS = {
+  tapPattern: "3_taps",
+  silentAlert: true,
+  defaultDangerLevel: "high",
+  notifyChannels: { push: true, sms: true, whatsapp: false },
+  consents: { shareLocation: true, captureAudio: false, capturePhoto: false },
+  quickExitUrl: "",
+};
+
 export function normalizeEmail(value) {
   if (typeof value !== "string") throw new Error("Enter a valid email address.");
   const email = value.trim().toLowerCase();
@@ -21,24 +32,57 @@ export function normalizeEmail(value) {
   return email;
 }
 
-export async function createUser(db, emailValue, password) {
-  const email = normalizeEmail(emailValue);
-  if (typeof password !== "string" || password.length < 12 || password.length > 128) {
-    throw new Error("Password must be between 12 and 128 characters.");
+export function normalizeName(value) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 80) {
+    throw new Error("Name must be between 1 and 80 characters.");
   }
+  return value.trim();
+}
+
+export function normalizeRole(value, defaultRole = "member") {
+  if (value === undefined) return defaultRole;
+  if (typeof value !== "string" || !VALID_ROLES.has(value)) {
+    throw new Error("Role must be 'member' or 'operator'.");
+  }
+  return value;
+}
+
+export async function createUser(db, emailValue, password, options = {}) {
+  const email = normalizeEmail(emailValue);
+  const role = normalizeRole(options.role, "member");
+  const name = options.name === undefined
+    ? (email.split("@")[0].slice(0, 80) || "RESCUE Member")
+    : normalizeName(options.name);
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+    throw new Error("Password must be between 8 and 128 characters.");
+  }
+  const id = randomBytes(16).toString("hex");
   const salt = randomBytes(16);
   const hash = await scrypt(password, salt, passwordLength, scryptOptions);
+  const createdAt = new Date().toISOString();
   try {
     db.prepare(`
-      INSERT INTO users (id, email, password_salt, password_hash, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(randomBytes(16).toString("hex"), email, salt.toString("base64url"), hash.toString("base64url"), new Date().toISOString());
+      INSERT INTO users (
+        id, email, password_salt, password_hash, name, role, phone, safe_word, settings_json, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?)
+    `).run(
+      id,
+      email,
+      salt.toString("base64url"),
+      hash.toString("base64url"),
+      name,
+      role,
+      JSON.stringify(DEFAULT_USER_SETTINGS),
+      createdAt,
+    );
   } catch (error) {
     if (error?.code === "ERR_SQLITE_ERROR" && /UNIQUE constraint failed: users\.email/.test(error.message)) {
       throw new Error("An account with this email already exists.");
     }
     throw error;
   }
+  return { id, email, name, role };
 }
 
 export async function verifyPassword(user, password) {
@@ -71,12 +115,22 @@ export function getSessionUser(db, request) {
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
 
   const row = db.prepare(`
-    SELECT users.id, users.email, sessions.token_hash
+    SELECT users.id, users.email, users.name, users.role, sessions.token_hash
     FROM sessions
     JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
   `).get(hashSessionToken(token), new Date().toISOString());
-  return row ? { id: row.id, email: row.email } : null;
+  return row ? { id: row.id, email: row.email, name: row.name, role: row.role } : null;
+}
+
+export function createSession(db, userId, durationSeconds) {
+  const token = randomBytes(32).toString("base64url");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + durationSeconds * 1000).toISOString();
+  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now.toISOString());
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
+    .run(hashSessionToken(token), userId, expiresAt, now.toISOString());
+  return token;
 }
 
 export function setSessionCookie(response, token, maxAge) {

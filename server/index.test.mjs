@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { createApp } from "./index.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { createApp, createDatabase } from "./index.mjs";
 import { createUser } from "./auth.mjs";
 
 const testContexts = new Map();
-const testEmail = "tester@example.test";
+const testEmail = "operator@example.test";
 const testPassword = "A-secure-test-password!";
 
-async function startTestServer(t, { authenticate = true } = {}) {
+async function startTestServer(t, { authenticate = true, role = "operator", name = "Jordan Operator" } = {}) {
   const { app, db } = createApp({ databasePath: ":memory:" });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -20,10 +24,10 @@ async function startTestServer(t, { authenticate = true } = {}) {
     db.close();
   });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const context = { db, cookie: undefined };
+  const context = { db, cookie: undefined, user: undefined };
   testContexts.set(base, context);
   if (authenticate) {
-    await createUser(db, testEmail, testPassword);
+    const user = await createUser(db, testEmail, testPassword, { name, role });
     const login = await fetch(`${base}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -31,6 +35,7 @@ async function startTestServer(t, { authenticate = true } = {}) {
     });
     assert.equal(login.status, 200);
     context.cookie = login.headers.get("set-cookie").split(";")[0];
+    context.user = user;
   }
   return base;
 }
@@ -40,10 +45,10 @@ async function jsonRequest(base, path, { method = "GET", body, authenticated = t
   const response = await fetch(`${base}${path}`, {
     method,
     headers: {
-      ...(body ? { "content-type": "application/json" } : {}),
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
       ...(sessionCookie ? { cookie: sessionCookie } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   return { response, data: await response.json() };
 }
@@ -70,7 +75,7 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
   const password = "Google-test-password!";
   const base = await startTestServer(t, { authenticate: false });
   const { db } = testContexts.get(base);
-  await createUser(db, email, password);
+  const created = await createUser(db, email, password, { name: "Maya Google", role: "member" });
 
   const providers = await jsonRequest(base, "/api/auth/providers", { authenticated: false });
   assert.deepEqual(providers.data, { googleEnabled: true });
@@ -130,75 +135,355 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
     const sessionResponse = await originalFetch(`${base}/api/auth/session`, {
       headers: { cookie: sessionCookie },
     });
-    assert.deepEqual(await sessionResponse.json(), { authenticated: true, email });
+    assert.deepEqual(await sessionResponse.json(), {
+      authenticated: true,
+      email,
+      user: created,
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("requires a provisioned account and revokes authenticated sessions on logout", async (t) => {
+test("supports self-service registration, login, session info, and logout revocation", async (t) => {
   const base = await startTestServer(t, { authenticate: false });
-  const { db } = testContexts.get(base);
   const unauthorized = await jsonRequest(base, "/api/cases", { authenticated: false });
   assert.equal(unauthorized.response.status, 401);
 
-  await createUser(db, testEmail, testPassword);
-  const rejected = await jsonRequest(base, "/api/auth/login", {
+  const shortPass = await jsonRequest(base, "/api/auth/register", {
     method: "POST",
     authenticated: false,
-    body: { email: testEmail, password: "wrong-password" },
+    body: { name: "Ava", email: "ava@example.test", password: "short" },
   });
-  assert.equal(rejected.response.status, 401);
+  assert.equal(shortPass.response.status, 400);
 
-  const login = await fetch(`${base}/api/auth/login`, {
+  const registered = await jsonRequest(base, "/api/auth/register", {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: testEmail, password: testPassword }),
+    authenticated: false,
+    body: { name: "Ava Morgan", email: "ava@example.test", password: "SafePassword123!" },
   });
-  assert.equal(login.status, 200);
-  assert.match(login.headers.get("set-cookie"), /HttpOnly/);
-  assert.match(login.headers.get("set-cookie"), /SameSite=Strict/);
-  const cookie = login.headers.get("set-cookie").split(";")[0];
-  const session = await jsonRequest(base, "/api/auth/session", { cookie });
-  assert.deepEqual(session.data, { authenticated: true, email: testEmail });
+  assert.equal(registered.response.status, 201);
+  assert.equal(registered.data.authenticated, true);
+  assert.equal(registered.data.user.name, "Ava Morgan");
+  assert.equal(registered.data.user.role, "member");
+  assert.match(registered.response.headers.get("set-cookie"), /HttpOnly/);
+  assert.match(registered.response.headers.get("set-cookie"), /SameSite=Strict/);
 
-  const logout = await jsonRequest(base, "/api/auth/logout", { method: "POST", cookie, body: {} });
+  const duplicate = await jsonRequest(base, "/api/auth/register", {
+    method: "POST",
+    authenticated: false,
+    body: { name: "Ava Two", email: "ava@example.test", password: "SafePassword123!" },
+  });
+  assert.equal(duplicate.response.status, 409);
+
+  const regCookie = registered.response.headers.get("set-cookie").split(";")[0];
+  const session = await jsonRequest(base, "/api/auth/session", { cookie: regCookie });
+  assert.deepEqual(session.data, {
+    authenticated: true,
+    email: "ava@example.test",
+    user: registered.data.user,
+  });
+
+  const logout = await jsonRequest(base, "/api/auth/logout", { method: "POST", cookie: regCookie, body: {} });
   assert.equal(logout.data.authenticated, false);
-  const afterLogout = await jsonRequest(base, "/api/cases", { authenticated: false, cookie });
+  const afterLogout = await jsonRequest(base, "/api/cases", { authenticated: false, cookie: regCookie });
   assert.equal(afterLogout.response.status, 401);
 });
 
-test("creates a local demo case and persists its action log", async (t) => {
-  const base = await startTestServer(t);
-  const { response, data } = await jsonRequest(base, "/api/cases", {
+test("exposes public women's safety resources and helplines without auth", async (t) => {
+  const base = await startTestServer(t, { authenticate: false });
+  const { response, data } = await jsonRequest(base, "/api/resources", { authenticated: false });
+  assert.equal(response.status, 200);
+  assert.ok(Array.isArray(data.categories) && data.categories.length >= 4);
+  assert.ok(Array.isArray(data.helplines) && data.helplines.some((h) => h.phone));
+  assert.ok(Array.isArray(data.safetyChecklist) && data.safetyChecklist.length >= 3);
+});
+
+test("persists profile settings and trusted contacts CRUD with user isolation", async (t) => {
+  const base = await startTestServer(t, { authenticate: false });
+  const userA = await jsonRequest(base, "/api/auth/register", {
     method: "POST",
+    authenticated: false,
+    body: { name: "Elena", email: "elena@example.test", password: "Password123!" },
+  });
+  const cookieA = userA.response.headers.get("set-cookie").split(";")[0];
+
+  const userB = await jsonRequest(base, "/api/auth/register", {
+    method: "POST",
+    authenticated: false,
+    body: { name: "Nora", email: "nora@example.test", password: "Password123!" },
+  });
+  const cookieB = userB.response.headers.get("set-cookie").split(";")[0];
+
+  const profileGet = await jsonRequest(base, "/api/profile", { cookie: cookieA });
+  assert.equal(profileGet.response.status, 200);
+  assert.equal(profileGet.data.tapPattern, "3_taps");
+  assert.equal(profileGet.data.defaultDangerLevel, "high");
+
+  const badProfile = await jsonRequest(base, "/api/profile", {
+    method: "PUT",
+    cookie: cookieA,
+    body: { quickExitUrl: "javascript:alert(1)" },
+  });
+  assert.equal(badProfile.response.status, 400);
+
+  const profilePut = await jsonRequest(base, "/api/profile", {
+    method: "PUT",
+    cookie: cookieA,
+    body: {
+      phone: "+1-555-0142",
+      safeWord: "bluebird",
+      tapPattern: "5_taps",
+      silentAlert: false,
+      defaultDangerLevel: "critical",
+      notifyChannels: { push: true, sms: true, whatsapp: true },
+      consents: { shareLocation: true, captureAudio: true, capturePhoto: false },
+      quickExitUrl: "https://weather.example",
+    },
+  });
+  assert.equal(profilePut.response.status, 200);
+  assert.equal(profilePut.data.phone, "+1-555-0142");
+  assert.equal(profilePut.data.safeWord, "bluebird");
+  assert.equal(profilePut.data.tapPattern, "5_taps");
+  assert.equal(profilePut.data.defaultDangerLevel, "critical");
+
+  const contact1 = await jsonRequest(base, "/api/contacts", {
+    method: "POST",
+    cookie: cookieA,
+    body: { name: "Maya Chen", phone: "+1-555-0101", relationship: "Sister", email: "maya@example.test", isPrimary: true },
+  });
+  assert.equal(contact1.response.status, 201);
+  assert.equal(contact1.data.isPrimary, true);
+
+  const contact2 = await jsonRequest(base, "/api/contacts", {
+    method: "POST",
+    cookie: cookieA,
+    body: { name: "Priya Rao", phone: "+1-555-0199", relationship: "Friend", isPrimary: true },
+  });
+  assert.equal(contact2.response.status, 201);
+
+  const listA = await jsonRequest(base, "/api/contacts", { cookie: cookieA });
+  assert.equal(listA.data.length, 2);
+  assert.equal(listA.data.find((c) => c.id === contact1.data.id).isPrimary, false);
+  assert.equal(listA.data.find((c) => c.id === contact2.data.id).isPrimary, true);
+
+  const crossPatch = await jsonRequest(base, `/api/contacts/${contact1.data.id}`, {
+    method: "PATCH",
+    cookie: cookieB,
+    body: { name: "Hijacked" },
+  });
+  assert.equal(crossPatch.response.status, 404);
+
+  const patchA = await jsonRequest(base, `/api/contacts/${contact1.data.id}`, {
+    method: "PATCH",
+    cookie: cookieA,
+    body: { phone: "+1-555-0102" },
+  });
+  assert.equal(patchA.response.status, 200);
+  assert.equal(patchA.data.phone, "+1-555-0102");
+
+  const delA = await jsonRequest(base, `/api/contacts/${contact1.data.id}`, {
+    method: "DELETE",
+    cookie: cookieA,
+  });
+  assert.equal(delA.response.status, 200);
+  assert.equal((await jsonRequest(base, "/api/contacts", { cookie: cookieA })).data.length, 1);
+});
+
+test("supports safe-walk timed check-ins, extend, complete, and escalation to SOS case", async (t) => {
+  const base = await startTestServer(t, { authenticate: false });
+  const reg = await jsonRequest(base, "/api/auth/register", {
+    method: "POST",
+    authenticated: false,
+    body: { name: "Sana Ali", email: "sana@example.test", password: "Password123!" },
+  });
+  const cookie = reg.response.headers.get("set-cookie").split(";")[0];
+
+  const checkIn1 = await jsonRequest(base, "/api/check-ins", {
+    method: "POST",
+    cookie,
+    body: { destination: "Home apartment", durationMinutes: 20, notes: "Taking bus 14", location: "Central Station" },
+  });
+  assert.equal(checkIn1.response.status, 201);
+  assert.equal(checkIn1.data.status, "active");
+
+  const extended = await jsonRequest(base, `/api/check-ins/${checkIn1.data.id}/extend`, {
+    method: "POST",
+    cookie,
+    body: { addMinutes: 10 },
+  });
+  assert.equal(extended.response.status, 200);
+  assert.equal(extended.data.durationMinutes, 30);
+
+  const completed = await jsonRequest(base, `/api/check-ins/${checkIn1.data.id}/complete`, {
+    method: "POST",
+    cookie,
+    body: {},
+  });
+  assert.equal(completed.response.status, 200);
+  assert.equal(completed.data.status, "safe");
+  assert.ok(completed.data.completedAt);
+
+  const checkIn2 = await jsonRequest(base, "/api/check-ins", {
+    method: "POST",
+    cookie,
+    body: { destination: "Parking garage", durationMinutes: 15, location: "Level B2" },
+  });
+  const escalated = await jsonRequest(base, `/api/check-ins/${checkIn2.data.id}/escalate`, {
+    method: "POST",
+    cookie,
+    body: {},
+  });
+  assert.equal(escalated.response.status, 200);
+  assert.equal(escalated.data.checkIn.status, "escalated");
+  assert.equal(escalated.data.checkIn.caseId, escalated.data.case.id);
+  assert.equal(escalated.data.case.profileName, "Sana Ali");
+  assert.equal(escalated.data.case.location, "Level B2");
+
+  const list = await jsonRequest(base, "/api/check-ins", { cookie });
+  assert.equal(list.data.length, 2);
+});
+
+test("enforces role isolation, telemetry updates, two-way messaging, and scoped audit logs", async (t) => {
+  const base = await startTestServer(t, { authenticate: true, role: "operator", name: "Control Lead" });
+
+  const regA = await jsonRequest(base, "/api/auth/register", {
+    method: "POST",
+    authenticated: false,
+    body: { name: "Maya Member", email: "maya-member@example.test", password: "Password123!" },
+  });
+  const cookieA = regA.response.headers.get("set-cookie").split(";")[0];
+
+  const regB = await jsonRequest(base, "/api/auth/register", {
+    method: "POST",
+    authenticated: false,
+    body: { name: "Other Member", email: "other-member@example.test", password: "Password123!" },
+  });
+  const cookieB = regB.response.headers.get("set-cookie").split(";")[0];
+
+  await jsonRequest(base, "/api/profile", {
+    method: "PUT",
+    cookie: cookieA,
+    body: { phone: "+1-555-8821" },
+  });
+  await jsonRequest(base, "/api/contacts", {
+    method: "POST",
+    cookie: cookieA,
+    body: { name: "Sister Lin", phone: "+1-555-1212", relationship: "Sister", isPrimary: true },
+  });
+
+  const created = await jsonRequest(base, "/api/cases", {
+    method: "POST",
+    cookie: cookieA,
     body: {
       danger: "High",
       silent: true,
-      trustedContacts: ["Maya Chen"],
+      notes: "Followed near subway exit",
+      latitude: 37.7749,
+      longitude: -122.4194,
+      batteryPercent: 42,
       notificationChannels: ["push", "sms"],
       locationConsent: true,
       recordingConsent: false,
       evidenceConsent: false,
     },
   });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.data.profileName, "Maya Member");
+  assert.equal(created.data.userPhone, "+1-555-8821");
+  assert.deepEqual(created.data.trustedContacts, ["Sister Lin"]);
+  assert.equal(created.data.latitude, 37.7749);
+  assert.equal(created.data.batteryPercent, 42);
 
-  assert.equal(response.status, 201);
-  assert.match(data.id, /^RC-\d{6}-[A-F0-9]{8}$/);
-  assert.equal(data.status, "received");
-  assert.equal(data.policeConfirmed, false);
-  assert.equal(data.location, "Demo location · live location not connected");
-  assert.equal(data.batteryPercent, null);
-  assert.deepEqual(data.trustedContacts, ["Maya Chen"]);
-  assert.deepEqual(data.notificationChannels, ["push", "sms"]);
-  assert.ok(data.actions.some((entry) => entry.label.includes("demo")));
+  // Member isolation on GET /api/cases and operator visibility
+  const casesA = await jsonRequest(base, "/api/cases", { cookie: cookieA });
+  const casesB = await jsonRequest(base, "/api/cases", { cookie: cookieB });
+  const casesOp = await jsonRequest(base, "/api/cases");
+  assert.equal(casesA.data.length, 1);
+  assert.equal(casesB.data.length, 0);
+  assert.equal(casesOp.data.length, 1);
 
-  const { data: audit } = await jsonRequest(base, `/api/audit?caseId=${data.id}`);
-  assert.equal(audit.length, 3);
+  // Member blocked from operator routes
+  const memberAck = await jsonRequest(base, `/api/cases/${created.data.id}/acknowledge`, {
+    method: "POST",
+    cookie: cookieA,
+    body: {},
+  });
+  assert.equal(memberAck.response.status, 403);
+
+  const memberAddResponder = await jsonRequest(base, "/api/responders", {
+    method: "POST",
+    cookie: cookieA,
+    body: { name: "Unauthorized" },
+  });
+  assert.equal(memberAddResponder.response.status, 403);
+
+  // Telemetry update by owner only
+  const crossTelemetry = await jsonRequest(base, `/api/cases/${created.data.id}/telemetry`, {
+    method: "PATCH",
+    cookie: cookieB,
+    body: { batteryPercent: 10 },
+  });
+  assert.equal(crossTelemetry.response.status, 403);
+
+  const telemetry = await jsonRequest(base, `/api/cases/${created.data.id}/telemetry`, {
+    method: "PATCH",
+    cookie: cookieA,
+    body: { location: "Market & 5th St", batteryPercent: 39, notes: "Entered cafe" },
+  });
+  assert.equal(telemetry.response.status, 200);
+  assert.equal(telemetry.data.location, "Market & 5th St");
+  assert.equal(telemetry.data.batteryPercent, 39);
+
+  // Two-way messaging: member + operator
+  const memberMsg = await jsonRequest(base, `/api/cases/${created.data.id}/messages`, {
+    method: "POST",
+    cookie: cookieA,
+    body: { text: "I am inside the cafe near the counter." },
+  });
+  assert.equal(memberMsg.response.status, 201);
+  assert.equal(memberMsg.data.chat[0].senderRole, "member");
+  assert.equal(memberMsg.data.chat[0].from, "Maya Member");
+
+  const opMsg = await jsonRequest(base, `/api/cases/${created.data.id}/messages`, {
+    method: "POST",
+    body: { text: "Stay inside. A responder is calling you now." },
+  });
+  assert.equal(opMsg.response.status, 201);
+  assert.equal(opMsg.data.chat[1].senderRole, "operator");
+  assert.equal(opMsg.data.chat[1].from, "RESCUE Control Team");
+
+  const crossMsg = await jsonRequest(base, `/api/cases/${created.data.id}/messages`, {
+    method: "POST",
+    cookie: cookieB,
+    body: { text: "Should fail" },
+  });
+  assert.equal(crossMsg.response.status, 403);
+
+  // Scoped audit logs
+  const crossAudit = await jsonRequest(base, `/api/audit?caseId=${created.data.id}`, { cookie: cookieB });
+  assert.equal(crossAudit.response.status, 403);
+  const memberAudit = await jsonRequest(base, "/api/audit", { cookie: cookieA });
+  assert.ok(memberAudit.data.some((entry) => entry.caseId === created.data.id));
+  const auditB = await jsonRequest(base, "/api/audit", { cookie: cookieB });
+  assert.ok(auditB.data.every((entry) => entry.caseId !== created.data.id));
+
+  // Owner can close case
+  const closed = await jsonRequest(base, `/api/cases/${created.data.id}/close`, {
+    method: "POST",
+    cookie: cookieA,
+    body: {},
+  });
+  assert.equal(closed.response.status, 200);
+  assert.equal(closed.data.status, "resolved");
+  assert.ok(closed.data.actions.some((entry) => entry.label === "Case safely ended by user"));
+
+  const reopen = await jsonRequest(base, `/api/cases/${created.data.id}/acknowledge`, { method: "POST", body: {} });
+  assert.equal(reopen.response.status, 409);
 });
 
-test("police assignment and movement statuses stay unconfirmed until explicitly verified", async (t) => {
-  const base = await startTestServer(t);
+test("police assignment and movement statuses stay unconfirmed until explicitly verified by operator", async (t) => {
+  const base = await startTestServer(t, { authenticate: true, role: "operator" });
   const created = await jsonRequest(base, "/api/cases", {
     method: "POST",
     body: {
@@ -270,36 +555,79 @@ test("rejects malformed or out-of-range case data", async (t) => {
   assert.ok(data.error);
 });
 
-test("persists case messages and records safe closure in the audit timeline", async (t) => {
-  const base = await startTestServer(t);
-  const created = await jsonRequest(base, "/api/cases", {
-    method: "POST",
-    body: {
-      danger: "Low",
-      silent: true,
-      trustedContacts: [],
-      notificationChannels: [],
-      locationConsent: false,
-      recordingConsent: false,
-      evidenceConsent: false,
-    },
-  });
-  const caseId = created.data.id;
-  const message = await jsonRequest(base, `/api/cases/${caseId}/messages`, {
-    method: "POST",
-    body: { text: "I am here with you. Can you tell me what support you need?" },
-  });
-  assert.equal(message.response.status, 201);
-  assert.equal(message.data.chat.length, 1);
-  assert.equal(message.data.chat[0].from, "RESCUE Control Team · demo");
+test("migrates legacy SQLite tables safely without dropping existing records", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "rescue-migrate-"));
+  const dbPath = join(tempDir, "legacy.sqlite");
+  try {
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE responders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        station TEXT NOT NULL,
+        region TEXT NOT NULL,
+        availability TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        official_id TEXT NOT NULL,
+        verified INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE cases (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        danger TEXT NOT NULL,
+        status TEXT NOT NULL,
+        silent INTEGER NOT NULL,
+        profile_name TEXT NOT NULL,
+        location TEXT NOT NULL,
+        trusted_contacts TEXT NOT NULL,
+        notification_channels TEXT NOT NULL,
+        battery_percent INTEGER,
+        location_consent INTEGER NOT NULL,
+        recording_consent INTEGER NOT NULL,
+        evidence_consent INTEGER NOT NULL,
+        responder_id TEXT,
+        responder_action TEXT NOT NULL,
+        police_confirmed INTEGER NOT NULL DEFAULT 0,
+        official_action_confirmed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE audit_log (
+        id TEXT PRIMARY KEY,
+        case_id TEXT,
+        actor TEXT NOT NULL,
+        label TEXT NOT NULL,
+        at TEXT NOT NULL
+      );
+      CREATE TABLE case_messages (
+        id TEXT PRIMARY KEY,
+        case_id TEXT NOT NULL,
+        from_label TEXT NOT NULL,
+        text TEXT NOT NULL,
+        at TEXT NOT NULL
+      );
+      INSERT INTO users VALUES ('u1', 'legacy@example.test', 'salt', 'hash', '2026-01-01T00:00:00Z');
+    `);
+    legacy.close();
 
-  const closed = await jsonRequest(base, `/api/cases/${caseId}/close`, {
-    method: "POST",
-    body: {},
-  });
-  assert.equal(closed.data.status, "resolved");
-  assert.ok(closed.data.actions.some((entry) => entry.label === "Case safely ended by user"));
-
-  const reopen = await jsonRequest(base, `/api/cases/${caseId}/acknowledge`, { method: "POST", body: {} });
-  assert.equal(reopen.response.status, 409);
+    const migrated = createDatabase(dbPath);
+    try {
+      const user = migrated.prepare("SELECT id, email, name, role, phone, safe_word FROM users WHERE id = 'u1'").get();
+      assert.equal(user.email, "legacy@example.test");
+      assert.equal(user.role, "member");
+      assert.equal(user.name, "RESCUE Member");
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
