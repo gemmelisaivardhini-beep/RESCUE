@@ -1254,6 +1254,61 @@ h1, h2, h3, h4, p {
   gap: 8px;
 }
 
+.control-hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 24px;
+  border-radius: 18px;
+  color: #fff;
+  background: linear-gradient(125deg, #371b3b, #783348 70%, #a54360);
+  box-shadow: 0 12px 26px rgba(66, 27, 51, .18);
+}
+
+.control-hero-label { font-size: 11px; letter-spacing: .12em; font-weight: 800; opacity: .8; }
+.control-hero h2 { margin: 7px 0; color: #fff; font-size: clamp(24px, 3vw, 34px); overflow-wrap: anywhere; }
+.control-hero p { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; font-size: 15px; }
+.control-hero p svg { flex-shrink: 0; }
+.control-hero span { font-size: 12px; opacity: .82; }
+.control-hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.progress-action { margin-top: 8px; }
+
+.preview-main { width: min(1400px, 100%); margin: 0 auto; padding: 28px clamp(16px, 4vw, 48px) 48px; }
+.preview-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 16px; margin-bottom: 18px; border: 1px solid #e6c895; border-radius: 12px; color: #6b4211; background: #fff7e9; font-size: 13px; }
+.preview-banner strong { font-size: 11px; letter-spacing: .08em; }
+.preview-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; color: var(--slate-700); font-size: 13px; }
+.control-access-card { max-width: 600px; margin: 40px auto; }
+.control-access-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.control-login-main { width: min(100%, 1080px); flex: 1; margin: 0 auto; padding: clamp(30px, 7vw, 90px) 24px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 430px); align-items: center; gap: clamp(28px, 6vw, 80px); }
+.control-login-intro { max-width: 520px; }
+.control-login-intro h1 { margin: 12px 0; color: var(--plum-950); font-size: clamp(34px, 5vw, 54px); line-height: 1.1; letter-spacing: -.035em; }
+.control-login-intro h1 span { color: var(--rose-600); }
+.control-login-intro p { max-width: 47ch; color: var(--slate-700); font-size: 16px; line-height: 1.65; }
+.control-login-icon { display: grid; place-items: center; width: 54px; height: 54px; margin-bottom: 20px; border-radius: 16px; background: var(--plum-900); color: #fff; }
+.control-login-points { display: grid; gap: 12px; margin-top: 24px; color: var(--plum-900); font-size: 14px; font-weight: 600; }
+.control-login-points span { display: flex; align-items: center; gap: 10px; }
+.control-login-card { width: 100%; }
+.control-login-help { margin: 18px 0 0; color: var(--slate-600); font-size: 13px; }
+@media (max-width: 760px) { .control-login-main { grid-template-columns: 1fr; align-content: start; padding: 30px 16px 44px; } .control-login-points { display: none; } }
+
+.language-selector select { max-width: 120px; min-height: 38px; border: 1px solid var(--border); border-radius: 9px; padding: 0 8px; background: #fff; color: var(--plum-950); }
+.journey-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, .7fr); align-items: start; gap: 20px; }
+.journey-guide { position: sticky; top: 20px; }
+.journey-guide ol { margin: 0; padding-left: 22px; display: grid; gap: 12px; color: var(--slate-700); }
+.journey-notice, .journey-reminder { padding: 14px; border-radius: 10px; background: var(--amber-100); color: #69400f; }
+.journey-confirm { display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; font-size: 14px; }
+.journey-check-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.journey-check-form .field-group { flex: 1 1 180px; }
+.journey-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.journey-detail { line-height: 1.9; color: var(--slate-700); }
+.journey-reminder { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; font-weight: 700; }
+.journey-monitor { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.journey-monitor-item { display: grid; gap: 5px; padding: 14px; border-radius: 10px; background: var(--plum-50); font-size: 13px; }
+.journey-monitor-item a { justify-self: start; }
+@media (max-width: 760px) { .journey-layout { grid-template-columns: 1fr; } .journey-guide { position: static; } }
+
 .case-stage {
   display: flex;
   align-items: flex-start;

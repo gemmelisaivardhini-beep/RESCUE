@@ -46,10 +46,10 @@ export const rescueApi = {
   register: (body: { name: string; email: string; password: string; role?: UserRole }) =>
     request<{ authenticated: true; user: AuthUser }>("/api/auth/register", json("POST", body)),
 
-  login: (email: string, password: string) =>
+  login: (email: string, password: string, requiredRole?: "operator") =>
     request<{ authenticated: true; email?: string; user: AuthUser }>(
       "/api/auth/login",
-      json("POST", { email, password }),
+      json("POST", { email, password, ...(requiredRole ? { requiredRole } : {}) }),
     ),
 
   logout: () => request<{ authenticated: false }>("/api/auth/logout", json("POST", {})),
@@ -86,13 +86,21 @@ export const rescueApi = {
     request<{ deleted: true; id: string }>(`/api/contacts/${encodeURIComponent(id)}`, json("DELETE")),
 
   getCheckIns: () => request<CheckIn[]>("/api/check-ins"),
+  voiceStatus: () => request<{ configured: boolean }>("/api/voice"),
 
   createCheckIn: (body: {
     destination: string;
     durationMinutes: number;
     notes?: string;
     location?: string;
+    passcode?: string;
+    voiceConsent?: boolean;
+    voicePhone?: string;
+    voiceLanguage?: "en" | "te";
   }) => request<CheckIn>("/api/check-ins", json("POST", body)),
+
+  verifyCheckIn: (id: string, passcode: string) =>
+    request<CheckIn>(`/api/check-ins/${encodeURIComponent(id)}/verify`, json("POST", { passcode })),
 
   extendCheckIn: (id: string, addMinutes: number) =>
     request<CheckIn>(`/api/check-ins/${encodeURIComponent(id)}/extend`, json("POST", { addMinutes })),
@@ -141,6 +149,9 @@ export const rescueApi = {
   assign: (caseId: string, responderId: string) =>
     request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/assign`, json("POST", { responderId })),
 
+  acceptAssignment: (caseId: string) =>
+    request<RescueCase>(`/api/cases/${encodeURIComponent(caseId)}/accept-assignment`, json("POST", {})),
+
   confirmPoliceAssignment: (caseId: string) =>
     request<RescueCase>(
       `/api/cases/${encodeURIComponent(caseId)}/confirm-police-assignment`,
@@ -167,7 +178,11 @@ export const rescueApi = {
 
   responders: () => request<Responder[]>("/api/responders"),
 
-  addResponder: (name: string) => request<Responder>("/api/responders", json("POST", { name })),
+  addResponder: (body: { name: string; phone: string; operatorEmail: string }) =>
+    request<Responder>("/api/responders", json("POST", body)),
+
+  updateResponder: (id: string, body: { name: string; phone: string; operatorEmail: string }) =>
+    request<Responder>(`/api/responders/${encodeURIComponent(id)}`, json("PATCH", body)),
 
   verifyResponder: (responderId: string) =>
     request<Responder>(`/api/responders/${encodeURIComponent(responderId)}/verify`, json("POST", {})),

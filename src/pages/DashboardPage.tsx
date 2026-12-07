@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon, ShieldIcon } from "../components/Icons";
+import { CaseProgress } from "../components/CaseProgress";
+import { useLanguage } from "../language";
 import type {
   AuthUser,
   RescueCase,
@@ -8,16 +10,6 @@ import type {
   UserProfile,
 } from "../types";
 import { formatTimeLabel, type DeviceTelemetry } from "../utils/telemetry";
-
-const STAGES = [
-  "RESCUE Alert Sent",
-  "Control Team Notified",
-  "Control Team Acknowledged",
-  "Support Member Assigned",
-  "Police/Emergency Service Contacted",
-  "Case In Progress",
-  "Case Resolved",
-];
 
 const INCIDENT_TAGS = [
   "Following me",
@@ -63,7 +55,6 @@ export function DashboardPage({
   onRefreshCaseLocation,
   onSendMessage,
   onCloseCase,
-  onOpenFakeCall,
   onNavigate,
 }: {
   user: AuthUser;
@@ -89,9 +80,9 @@ export function DashboardPage({
   onRefreshCaseLocation: (item: RescueCase) => Promise<void>;
   onSendMessage: (item: RescueCase, text: string) => Promise<void>;
   onCloseCase: (item: RescueCase) => Promise<void>;
-  onOpenFakeCall: () => void;
   onNavigate: (view: "safewalk" | "contacts" | "resources" | "settings") => void;
 }) {
+  const { tr } = useLanguage();
   const [chatText, setChatText] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
   const [updatingTelemetry, setUpdatingTelemetry] = useState(false);
@@ -117,20 +108,6 @@ export function DashboardPage({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [countdown, onCancelCountdown]);
-
-  const completedStages = activeCase
-    ? new Set([
-        "RESCUE Alert Sent",
-        ...(activeCase.status !== "received"
-          ? ["Control Team Notified", "Control Team Acknowledged"]
-          : []),
-        ...(activeResponder?.kind === "control" ? ["Support Member Assigned"] : []),
-        ...(activeCase.status === "in-progress" || activeCase.status === "resolved"
-          ? ["Case In Progress"]
-          : []),
-        ...(activeCase.status === "resolved" ? ["Case Resolved"] : []),
-      ])
-    : new Set<string>();
 
   async function handleChatSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -172,19 +149,14 @@ export function DashboardPage({
         <div>
           <div className="eyebrow">MY SAFETY DASHBOARD</div>
           <h1>
-            {greetingForHour()}, {firstNameOf(user)}
+            {tr(greetingForHour(), "నమస్కారం")}, {firstNameOf(user)}
             <span>.</span>
           </h1>
           <p>
-            Discreet RESCUE Alert support, consent-based location sharing, and quick tools whenever
-            you need them.
+            {tr("Your safety tools, journey check-ins, and support in one place.", "మీ భద్రతా సాధనాలు, ప్రయాణ చెక్ ఇన్‌లు మరియు సహాయం ఒకే చోట.")}
           </p>
         </div>
         <div className="heading-actions">
-          <button type="button" className="button button-small" onClick={onOpenFakeCall}>
-            <Icon name="phoneCall" size={15} />
-            Fake Call Deterrent
-          </button>
           <span className="status-pill">
             <span className={`status-dot ${telemetry.geoStatus === "ready" ? "green" : "amber"}`} />
             {telemetry.batteryPercent !== null ? `Battery ${telemetry.batteryPercent}%` : "Safety ready"}
@@ -195,17 +167,17 @@ export function DashboardPage({
       <section className={`alert-hero ${caseIsActive ? "hero-active" : ""}`}>
         <div className="hero-copy">
           <div className="eyebrow">
-            {caseIsActive ? "ACTIVE RESCUE ALERT" : "RESCUE ALERT SHIELD"}
+            {caseIsActive ? tr("ACTIVE RESCUE ALERT", "ప్రస్తుత RESCUE హెచ్చరిక") : tr("RESCUE ALERT", "RESCUE హెచ్చరిక")}
           </div>
           <h2>
             {caseIsActive
-              ? "Your RESCUE alert is active."
-              : "A discreet, rapid way to ask for help."}
+              ? tr("Your RESCUE alert is active.", "మీ RESCUE హెచ్చరిక సక్రియంగా ఉంది.")
+              : tr("Ask for help quickly.", "త్వరగా సహాయం కోరండి.")}
           </h2>
           <p>
             {caseIsActive
-              ? "Your case is available in the local Control Room. Use the chat below to share updates or end the alert once you are safe."
-              : `Tap the shield ${requiredTaps} times within ${tapWindowSecs} seconds to start a RESCUE Alert. You'll have 3 seconds to cancel.`}
+              ? tr("Your case is in the local Control Room. Use the chat below to share updates.", "మీ కేసు స్థానిక కంట్రోల్ రూమ్‌లో ఉంది. వివరాలు తెలియజేయడానికి కింది చాట్ ఉపయోగించండి.")
+              : tr(`Tap the shield ${requiredTaps} times within ${tapWindowSecs} seconds to create an alert. You have 3 seconds to cancel.`, `హెచ్చరిక కోసం ${tapWindowSecs} సెకన్లలో షీల్డ్‌ను ${requiredTaps} సార్లు నొక్కండి. రద్దు చేయడానికి 3 సెకన్లు ఉంటాయి.`)}
           </p>
 
           {!caseIsActive && (
@@ -432,6 +404,7 @@ export function DashboardPage({
           </div>
 
           <div className="case-summary">
+            <div className="case-stat"><small>{tr("Case person", "కేసులో వ్యక్తి")}</small><strong>{activeCase.profileName}</strong></div>
             <div className="case-stat">
               <small>Alert started</small>
               <strong>{formatTimeLabel(activeCase.createdAt)}</strong>
@@ -477,29 +450,9 @@ export function DashboardPage({
 
           <div>
             <div className="eyebrow" style={{ marginBottom: 8 }}>
-              7-STAGE RESPONSE TRACKER
+              RESPONSE TRACKER
             </div>
-            <div className="case-status-grid">
-              {STAGES.map((stage) => {
-                const done = completedStages.has(stage);
-                return (
-                  <div
-                    className={`case-stage ${done ? "done" : ""} ${
-                      stage === "Police/Emergency Service Contacted" ? "unavailable" : ""
-                    }`}
-                    key={stage}
-                  >
-                    <span className="stage-mark">{done ? <Icon name="check" size={12} /> : null}</span>
-                    <span>
-                      {stage}
-                      {stage === "Police/Emergency Service Contacted" && (
-                        <small className="stage-note"> · official integration unavailable</small>
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+            <CaseProgress item={activeCase} />
             <p style={{ margin: "8px 0 0", color: "var(--slate-600)", fontSize: 12 }}>
               Police or emergency services are not contacted by this demo. Audio calls and
               recording or evidence capture are not available here.
@@ -522,7 +475,7 @@ export function DashboardPage({
                       <strong>{activeResponder.name}</strong>
                       {activeResponder.verified && (
                         <span className="verified-badge">
-                          <Icon name="check" size={12} /> Verified
+                          <Icon name="check" size={12} /> Locally approved
                         </span>
                       )}
                     </div>
@@ -535,6 +488,7 @@ export function DashboardPage({
                         {activeCase.responderAction}
                       </strong>
                     </span>
+                    <span>{activeCase.assignmentAcceptedAt ? `Assignment accepted by ${activeCase.assignmentAcceptedBy}` : "Waiting for the assigned support member to accept"}</span>
                   </div>
                   {responderTel ? (
                     <a className="button button-rose button-small" href={`tel:${responderTel}`}>
@@ -548,7 +502,7 @@ export function DashboardPage({
               ) : (
                 <div className="responder-card">
                   <div className="responder-info">
-                    <strong>Control Team Reviewing Alert</strong>
+                    <strong>Waiting for Control Team</strong>
                     <span>
                       The case is visible in the local Control Room. A Control Team operator can
                       review it and assign support.
@@ -646,7 +600,7 @@ export function DashboardPage({
               </span>
               <span className="eyebrow">TIMED CHECK-IN</span>
             </div>
-            <h3>Safe-Walk Timer</h3>
+            <h3>{tr("Safe Journey", "సురక్షిత ప్రయాణం")}</h3>
             <p>
               Heading home or meeting someone new? Set a countdown that creates a RESCUE Alert if
               you don&apos;t check in safely.
@@ -657,7 +611,7 @@ export function DashboardPage({
               onClick={() => onNavigate("safewalk")}
               style={{ marginTop: "auto", alignSelf: "flex-start" }}
             >
-              Start Safe-Walk
+              {tr("Start Safe Journey", "సురక్షిత ప్రయాణం ప్రారంభించండి")}
             </button>
           </article>
 
@@ -674,7 +628,7 @@ export function DashboardPage({
                 ? `${contacts
                     .slice(0, 2)
                     .map((c) => c.name)
-                    .join(", ")}${contacts.length > 2 ? ` +${contacts.length - 2} more` : ""} ready for alert notifications.`
+                    .join(", ")}${contacts.length > 2 ? ` +${contacts.length - 2} more` : ""} saved as trusted contacts. They are not notified by this demo.`
                 : "Add family or close friends so they can be reached with one tap."}
             </p>
             <button
@@ -692,23 +646,17 @@ export function DashboardPage({
               <span className="card-icon safe">
                 <Icon name="phoneCall" size={18} />
               </span>
-              <span className="eyebrow">DISCREET DETERRENT</span>
+              <span className="eyebrow">{tr("SUPPORT", "సహాయం")}</span>
             </div>
-            <h3>Fake Call &amp; Helplines</h3>
-            <p>
-              Trigger a realistic incoming call from &ldquo;Mom&rdquo; to step away from an
-              uncomfortable moment, or reach 24/7 helplines.
-            </p>
+            <h3>{tr("Emergency Helplines", "అత్యవసర సహాయ నంబర్లు")}</h3>
+            <p>{tr("Find support and emergency contact numbers.", "సహాయ మరియు అత్యవసర నంబర్లను కనుగొనండి.")}</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: "auto" }}>
-              <button type="button" className="button button-rose button-small" onClick={onOpenFakeCall}>
-                Simulate Call
-              </button>
               <button
                 type="button"
                 className="button button-small"
                 onClick={() => onNavigate("resources")}
               >
-                24/7 Helplines
+                {tr("View helplines", "సహాయ నంబర్లు")}
               </button>
             </div>
           </article>

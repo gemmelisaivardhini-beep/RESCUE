@@ -8,23 +8,25 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createApp, createDatabase } from "./index.mjs";
 import { createUser } from "./auth.mjs";
+import twilio from "twilio";
 
 const testContexts = new Map();
 const testEmail = "operator@example.test";
 const testPassword = "A-secure-test-password!";
 
-async function startTestServer(t, { authenticate = true, role = "operator", name = "Jordan Operator" } = {}) {
-  const { app, db } = createApp({ databasePath: ":memory:" });
+async function startTestServer(t, { authenticate = true, role = "operator", name = "Jordan Operator", enableBackgroundJobs = false, voiceConfig, voiceClient } = {}) {
+  const { app, db, stopBackgroundJobs, callDueJourneys } = createApp({ databasePath: ":memory:", enableBackgroundJobs, voiceConfig, voiceClient });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
+    stopBackgroundJobs();
     await new Promise((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });
     db.close();
   });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const context = { db, cookie: undefined, user: undefined };
+  const context = { db, callDueJourneys, cookie: undefined, user: undefined };
   testContexts.set(base, context);
   if (authenticate) {
     const user = await createUser(db, testEmail, testPassword, { name, role });
@@ -157,6 +159,12 @@ test("supports self-service registration, login, session info, and logout revoca
   });
   assert.equal(shortPass.response.status, 400);
 
+  const operatorRegistration = await jsonRequest(base, "/api/auth/register", {
+    method: "POST", authenticated: false,
+    body: { name: "Impersonator", email: "operator-claim@example.test", password: "SafePassword123!", role: "operator" },
+  });
+  assert.equal(operatorRegistration.response.status, 403);
+
   const registered = await jsonRequest(base, "/api/auth/register", {
     method: "POST",
     authenticated: false,
@@ -168,6 +176,13 @@ test("supports self-service registration, login, session info, and logout revoca
   assert.equal(registered.data.user.role, "member");
   assert.match(registered.response.headers.get("set-cookie"), /HttpOnly/);
   assert.match(registered.response.headers.get("set-cookie"), /SameSite=Strict/);
+
+  const memberControlLogin = await jsonRequest(base, "/api/auth/login", {
+    method: "POST", authenticated: false,
+    body: { email: "ava@example.test", password: "SafePassword123!", requiredRole: "operator" },
+  });
+  assert.equal(memberControlLogin.response.status, 403);
+  assert.equal(memberControlLogin.response.headers.get("set-cookie"), null);
 
   const duplicate = await jsonRequest(base, "/api/auth/register", {
     method: "POST",
@@ -188,6 +203,95 @@ test("supports self-service registration, login, session info, and logout revoca
   assert.equal(logout.data.authenticated, false);
   const afterLogout = await jsonRequest(base, "/api/cases", { authenticated: false, cookie: regCookie });
   assert.equal(afterLogout.response.status, 401);
+});
+
+test("Control Room sign-in accepts provisioned operators", async (t) => {
+  const base = await startTestServer(t, { role: "operator" });
+  const result = await jsonRequest(base, "/api/auth/login", {
+    method: "POST", authenticated: false,
+    body: { email: testEmail, password: testPassword, requiredRole: "operator" },
+  });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.user.role, "operator");
+  assert.match(result.response.headers.get("set-cookie"), /HttpOnly/);
+});
+
+test("the requested local operator identifier works only when provisioned as an operator", async (t) => {
+  const base = await startTestServer(t, { authenticate: false });
+  const registration = await jsonRequest(base, "/api/auth/register", {
+    method: "POST", authenticated: false,
+    body: { name: "Member", email: "controlroom@paderu", password: "ExamplePassword!" },
+  });
+  assert.equal(registration.response.status, 400);
+  const { db } = testContexts.get(base);
+  const operator = await createUser(db, "controlroom@paderu", "ExamplePassword!", { name: "Control Room", role: "operator" });
+  const login = await jsonRequest(base, "/api/auth/login", {
+    method: "POST", authenticated: false,
+    body: { email: "controlroom@paderu", password: "ExamplePassword!", requiredRole: "operator" },
+  });
+  assert.equal(login.response.status, 200);
+  assert.equal(login.data.user.id, operator.id);
+  assert.equal(login.data.user.role, "operator");
+  const wrong = await jsonRequest(base, "/api/auth/login", {
+    method: "POST", authenticated: false,
+    body: { email: "controlroom@paderu", password: "wrong-password", requiredRole: "operator" },
+  });
+  assert.equal(wrong.response.status, 401);
+});
+
+test("expires Safe-Walk on the server without an open browser and preserves its case in history", async (t) => {
+  const base = await startTestServer(t, { role: "member", enableBackgroundJobs: true });
+  const started = await jsonRequest(base, "/api/check-ins", {
+    method: "POST", body: { destination: "Home", durationMinutes: 10 },
+  });
+  assert.equal(started.response.status, 201);
+  const { db, user } = testContexts.get(base);
+  db.prepare("UPDATE check_ins SET expires_at = ? WHERE id = ?")
+    .run(new Date(Date.now() - 1000).toISOString(), started.data.id);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const row = db.prepare("SELECT status, case_id FROM check_ins WHERE id = ?").get(started.data.id);
+  assert.equal(row.status, "escalated");
+  assert.ok(row.case_id);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM cases WHERE user_id = ?").get(user.id).count, 1);
+  const history = await jsonRequest(base, "/api/cases");
+  assert.equal(history.data[0].id, row.case_id);
+  assert.ok(history.data[0].actions.some((entry) => entry.label.includes("timer expired")));
+});
+
+test("live events reach the case owner and operators but not another member", async (t) => {
+  const base = await startTestServer(t, { role: "operator" });
+  const register = async (email) => {
+    const result = await jsonRequest(base, "/api/auth/register", {
+      method: "POST", authenticated: false, body: { name: "Member", email, password: "SafePassword123!" },
+    });
+    return result.response.headers.get("set-cookie").split(";")[0];
+  };
+  const ownerCookie = await register("owner-events@example.test");
+  const otherCookie = await register("other-events@example.test");
+  const openStream = async (cookie) => {
+    const abort = new AbortController();
+    const response = await fetch(`${base}/api/events`, { headers: { cookie }, signal: abort.signal });
+    const reader = response.body.getReader();
+    await reader.read();
+    return { abort, reader };
+  };
+  const owner = await openStream(ownerCookie);
+  const other = await openStream(otherCookie);
+  const operator = await openStream(testContexts.get(base).cookie);
+  try {
+    const created = await jsonRequest(base, "/api/cases", { method: "POST", cookie: ownerCookie, body: {} });
+    assert.equal(created.response.status, 201);
+    const decoder = new TextDecoder();
+    assert.match(decoder.decode((await owner.reader.read()).value), /rescue-alert-created/);
+    assert.match(decoder.decode((await operator.reader.read()).value), /rescue-alert-created/);
+    const otherEvent = await Promise.race([
+      other.reader.read().then(() => "received", () => "closed"),
+      new Promise((resolve) => setTimeout(() => resolve("none"), 100)),
+    ]);
+    assert.equal(otherEvent, "none");
+  } finally {
+    owner.abort.abort(); other.abort.abort(); operator.abort.abort();
+  }
 });
 
 test("exposes public women's safety resources and helplines without auth", async (t) => {
@@ -342,7 +446,7 @@ test("supports safe-walk timed check-ins, extend, complete, and escalation to RE
   assert.equal(escalated.data.case.location, "Level B2");
 
   const list = await jsonRequest(base, "/api/check-ins", { cookie });
-  assert.equal(list.data.length, 2);
+  assert.equal(list.data.length, 0);
 });
 
 test("enforces role isolation, telemetry updates, two-way messaging, and scoped audit logs", async (t) => {
@@ -476,13 +580,13 @@ test("enforces role isolation, telemetry updates, two-way messaging, and scoped 
   });
   assert.equal(crossMsg.response.status, 403);
 
-  // Scoped audit logs
+  // Only operators can read history and audit logs.
   const crossAudit = await jsonRequest(base, `/api/audit?caseId=${created.data.id}`, { cookie: cookieB });
   assert.equal(crossAudit.response.status, 403);
   const memberAudit = await jsonRequest(base, "/api/audit", { cookie: cookieA });
-  assert.ok(memberAudit.data.some((entry) => entry.caseId === created.data.id));
-  const auditB = await jsonRequest(base, "/api/audit", { cookie: cookieB });
-  assert.ok(auditB.data.every((entry) => entry.caseId !== created.data.id));
+  assert.equal(memberAudit.response.status, 403);
+  const operatorAudit = await jsonRequest(base, "/api/audit");
+  assert.ok(operatorAudit.data.some((entry) => entry.caseId === created.data.id));
 
   // Owner can close case
   const closed = await jsonRequest(base, `/api/cases/${created.data.id}/close`, {
@@ -493,13 +597,212 @@ test("enforces role isolation, telemetry updates, two-way messaging, and scoped 
   assert.equal(closed.response.status, 200);
   assert.equal(closed.data.status, "resolved");
   assert.ok(closed.data.actions.some((entry) => entry.label === "Case safely ended by user"));
+  assert.equal((await jsonRequest(base, "/api/cases", { cookie: cookieA })).data.length, 0);
+  assert.equal((await jsonRequest(base, "/api/cases")).data.length, 1);
 
   const reopen = await jsonRequest(base, `/api/cases/${created.data.id}/acknowledge`, { method: "POST", body: {} });
   assert.equal(reopen.response.status, 409);
 });
 
+test("operator progress requires acknowledgement before assigning support and keeps history private", async (t) => {
+  const base = await startTestServer(t);
+  const member = await jsonRequest(base, "/api/auth/register", {
+    method: "POST", authenticated: false,
+    body: { name: "History Member", email: "history@example.test", password: "SafePassword123!" },
+  });
+  const cookie = member.response.headers.get("set-cookie").split(";")[0];
+  const checkIn = await jsonRequest(base, "/api/check-ins", { method: "POST", cookie, body: { destination: "Home", durationMinutes: 10 } });
+  await jsonRequest(base, `/api/check-ins/${checkIn.data.id}/complete`, { method: "POST", cookie, body: {} });
+  assert.deepEqual((await jsonRequest(base, "/api/check-ins", { cookie })).data, []);
+  const history = await jsonRequest(base, "/api/check-ins");
+  assert.equal(history.data[0].userName, "History Member");
+  assert.equal(history.data[0].status, "safe");
+
+  const created = await jsonRequest(base, "/api/cases", { method: "POST", cookie, body: {} });
+  const id = created.data.id;
+  const support = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Control Lead", phone: "+15550001111", operatorEmail: testEmail } });
+  assert.equal(support.response.status, 201);
+  await jsonRequest(base, `/api/responders/${support.data.id}/verify`, { method: "POST", body: {} });
+  const assignFirst = await jsonRequest(base, `/api/cases/${id}/assign`, { method: "POST", body: { responderId: support.data.id } });
+  assert.equal(assignFirst.response.status, 409);
+  const acknowledged = await jsonRequest(base, `/api/cases/${id}/acknowledge`, { method: "POST", body: {} });
+  assert.equal(acknowledged.data.status, "acknowledged");
+  const assigned = await jsonRequest(base, `/api/cases/${id}/assign`, { method: "POST", body: { responderId: support.data.id } });
+  assert.equal(assigned.data.status, "assigned");
+  const started = await jsonRequest(base, `/api/cases/${id}/responder-status`, { method: "PATCH", body: { status: "Case in progress" } });
+  assert.equal(started.data.status, "in-progress");
+  assert.equal(started.data.policeConfirmed, false);
+  assert.ok(started.data.actions.some((entry) => entry.label === "Control Team acknowledged the alert"));
+});
+
+test("linked support members can accept their own assignment and members see only assigned contact details", async (t) => {
+  const base = await startTestServer(t);
+  const { db } = testContexts.get(base);
+  assert.deepEqual((await jsonRequest(base, "/api/responders")).data, []);
+  const supportUser = await createUser(db, "support@example.test", testPassword, { name: "Support Operator", role: "operator" });
+  const supportLogin = await jsonRequest(base, "/api/auth/login", { method: "POST", authenticated: false, body: { email: "support@example.test", password: testPassword } });
+  const supportCookie = supportLogin.response.headers.get("set-cookie").split(";")[0];
+  const reg = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Member", email: "member@example.test", password: testPassword } });
+  const memberCookie = reg.response.headers.get("set-cookie").split(";")[0];
+  const other = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Other", email: "other@example.test", password: testPassword } });
+  const otherCookie = other.response.headers.get("set-cookie").split(";")[0];
+  const invalid = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "123", operatorEmail: "support@example.test" } });
+  assert.equal(invalid.response.status, 400);
+  const support = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "+15550002222", operatorEmail: "support@example.test" } });
+  assert.equal(support.response.status, 201);
+  assert.equal(support.data.operatorUserId, supportUser.id);
+  assert.equal(support.data.phone, "+15550002222");
+  assert.deepEqual((await jsonRequest(base, "/api/responders", { cookie: memberCookie })).data, []);
+  await jsonRequest(base, `/api/responders/${support.data.id}/verify`, { method: "POST", body: {} });
+  const created = await jsonRequest(base, "/api/cases", { method: "POST", cookie: memberCookie, body: {} });
+  await jsonRequest(base, `/api/cases/${created.data.id}/acknowledge`, { method: "POST", body: {} });
+  const assigned = await jsonRequest(base, `/api/cases/${created.data.id}/assign`, { method: "POST", body: { responderId: support.data.id } });
+  assert.equal(assigned.data.assignmentAcceptedAt, null);
+  const memberRoster = await jsonRequest(base, "/api/responders", { cookie: memberCookie });
+  assert.equal(memberRoster.data.length, 1);
+  assert.equal(memberRoster.data[0].phone, "+15550002222");
+  assert.equal(memberRoster.data[0].operatorEmail, undefined);
+  assert.deepEqual((await jsonRequest(base, "/api/responders", { cookie: otherCookie })).data, []);
+  assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", body: {} })).response.status, 403);
+  const accepted = await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", cookie: supportCookie, body: {} });
+  assert.equal(accepted.response.status, 200);
+  assert.equal(accepted.data.assignmentAcceptedBy, "Support Operator");
+  assert.ok(accepted.data.assignmentAcceptedAt);
+  assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", cookie: supportCookie, body: {} })).response.status, 409);
+  assert.equal((await jsonRequest(base, "/api/cases", { cookie: memberCookie })).data[0].assignmentAcceptedBy, "Support Operator");
+  const updated = await jsonRequest(base, `/api/responders/${support.data.id}`, { method: "PATCH", body: { phone: "+15550003333" } });
+  assert.equal(updated.data.phone, "+15550003333");
+  assert.equal((await jsonRequest(base, "/api/responders", { cookie: memberCookie })).data[0].phone, "+15550003333");
+  const blockedLink = await jsonRequest(base, `/api/responders/${support.data.id}`, { method: "PATCH", body: { operatorEmail: testEmail } });
+  assert.equal(blockedLink.response.status, 409);
+  const replacement = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Replacement", phone: "+15550004444", operatorEmail: testEmail } });
+  await jsonRequest(base, `/api/responders/${replacement.data.id}/verify`, { method: "POST", body: {} });
+  const reassigned = await jsonRequest(base, `/api/cases/${created.data.id}/assign`, { method: "POST", body: { responderId: replacement.data.id } });
+  assert.equal(reassigned.data.assignmentAcceptedAt, null);
+  assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", cookie: supportCookie, body: {} })).response.status, 403);
+  assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", body: {} })).response.status, 200);
+});
+
+test("journey passcodes verify privately and a missed check creates a local alert", async (t) => {
+  const base = await startTestServer(t, { role: "member", enableBackgroundJobs: true });
+  const created = await jsonRequest(base, "/api/check-ins", { method: "POST", body: {
+    destination: "Home", durationMinutes: 30, passcode: "592761", location: "Station",
+  } });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.data.requiresPasscode, true);
+  assert.ok(created.data.nextCheckAt);
+  assert.equal(JSON.stringify(created.data).includes("592761"), false);
+  assert.equal(created.data.checkin_pin_hash, undefined);
+  const bad = await jsonRequest(base, `/api/check-ins/${created.data.id}/verify`, { method: "POST", body: { passcode: "000000" } });
+  assert.equal(bad.response.status, 403);
+  const verified = await jsonRequest(base, `/api/check-ins/${created.data.id}/verify`, { method: "POST", body: { passcode: "592761" } });
+  assert.equal(verified.response.status, 200);
+  assert.ok(verified.data.lastCheckAt);
+  const { db } = testContexts.get(base);
+  const row = db.prepare("SELECT checkin_pin_hash FROM check_ins WHERE id = ?").get(created.data.id);
+  assert.notEqual(row.checkin_pin_hash, "592761");
+  db.prepare("UPDATE check_ins SET next_check_at = ? WHERE id = ?").run(new Date(Date.now() - 121000).toISOString(), created.data.id);
+  await new Promise((resolve) => setTimeout(resolve, 1300));
+  const expired = db.prepare("SELECT status, case_id FROM check_ins WHERE id = ?").get(created.data.id);
+  assert.equal(expired.status, "escalated");
+  const alert = (await jsonRequest(base, "/api/cases")).data.find((item) => item.id === expired.case_id);
+  assert.ok(alert.actions.some((entry) => entry.label.includes("Journey check-in missed")));
+  assert.equal(alert.location, "Station");
+});
+
+test("Twilio journey calls require consent, verify signed callbacks, and never treat an unanswered call as safe", async (t) => {
+  const voiceConfig = { accountSid: `AC${"a".repeat(32)}`, authToken: "test-secret", from: "+15550001111", publicOrigin: "https://voice.example.test" };
+  const callRequests = [];
+  const voiceClient = { calls: { create: async (params) => {
+    callRequests.push(params);
+    return { sid: `CA${String(callRequests.length).padStart(32, "0")}` };
+  } } };
+  const base = await startTestServer(t, { role: "member", voiceConfig, voiceClient });
+  const { db, callDueJourneys } = testContexts.get(base);
+  assert.deepEqual((await jsonRequest(base, "/api/voice")).data, { configured: true });
+  const created = await jsonRequest(base, "/api/check-ins", { method: "POST", body: {
+    destination: "Home", durationMinutes: 30, passcode: "483921", voiceConsent: true,
+    voicePhone: "+15550002222", voiceLanguage: "te",
+  } });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.data.voiceCallsEnabled, true);
+  db.prepare("UPDATE check_ins SET next_check_at = ? WHERE id = ?").run(new Date(Date.now() - 1000).toISOString(), created.data.id);
+  await callDueJourneys();
+  await callDueJourneys();
+  assert.equal(callRequests.length, 1);
+  assert.equal(callRequests[0].to, "+15550002222");
+  assert.equal(callRequests[0].record, false);
+  const attempt = db.prepare("SELECT * FROM journey_call_attempts WHERE check_in_id = ?").get(created.data.id);
+  const form = { AccountSid: voiceConfig.accountSid, CallSid: `CA${"0".repeat(31)}1` };
+  const postVoice = async (kind, values, signature = true) => {
+    const path = `/api/voice/${kind}/${attempt.id}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded" };
+    if (signature) headers["x-twilio-signature"] = twilio.getExpectedTwilioSignature(voiceConfig.authToken, `${voiceConfig.publicOrigin}${path}`, values);
+    return fetch(`${base}${path}`, { method: "POST", headers, body: new URLSearchParams(values) });
+  };
+  assert.equal((await postVoice("twiml", form, false)).status, 403);
+  const instructions = await postVoice("twiml", form);
+  assert.equal(instructions.status, 200);
+  const xml = await instructions.text();
+  assert.match(xml, /<Gather/);
+  assert.match(xml, /te-IN/);
+  assert.equal(xml.includes("483921"), false);
+  const invalid = await postVoice("result", { ...form, Digits: "000000" });
+  assert.equal(invalid.status, 200);
+  assert.equal(db.prepare("SELECT status FROM journey_call_attempts WHERE id = ?").get(attempt.id).status, "unverified");
+  assert.equal(db.prepare("SELECT last_check_at FROM check_ins WHERE id = ?").get(created.data.id).last_check_at, null);
+  const confirmed = await postVoice("result", { ...form, Digits: "483921" });
+  assert.equal(confirmed.status, 200);
+  const verified = db.prepare("SELECT last_check_at, next_check_at FROM check_ins WHERE id = ?").get(created.data.id);
+  assert.ok(verified.last_check_at);
+  assert.equal(db.prepare("SELECT status FROM journey_call_attempts WHERE id = ?").get(attempt.id).status, "verified");
+  await postVoice("result", { ...form, Digits: "483921" });
+  assert.equal(db.prepare("SELECT next_check_at FROM check_ins WHERE id = ?").get(created.data.id).next_check_at, verified.next_check_at);
+  await postVoice("status", { ...form, CallStatus: "no-answer" });
+  assert.equal(db.prepare("SELECT status FROM journey_call_attempts WHERE id = ?").get(attempt.id).status, "verified");
+
+  db.prepare("UPDATE check_ins SET next_check_at = ? WHERE id = ?").run(new Date(Date.now() - 1000).toISOString(), created.data.id);
+  await callDueJourneys();
+  assert.equal(callRequests.length, 2);
+  const second = db.prepare("SELECT * FROM journey_call_attempts WHERE check_in_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(created.data.id);
+  const statusForm = { AccountSid: voiceConfig.accountSid, CallSid: `CA${"0".repeat(31)}2`, CallStatus: "no-answer" };
+  const statusPath = `/api/voice/status/${second.id}`;
+  const signature = twilio.getExpectedTwilioSignature(voiceConfig.authToken, `${voiceConfig.publicOrigin}${statusPath}`, statusForm);
+  const statusResponse = await fetch(`${base}${statusPath}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature }, body: new URLSearchParams(statusForm) });
+  assert.equal(statusResponse.status, 204);
+  assert.equal(db.prepare("SELECT status FROM journey_call_attempts WHERE id = ?").get(second.id).status, "no-answer");
+  db.prepare("UPDATE check_ins SET next_check_at = ? WHERE id = ?").run(new Date(Date.now() - 121_000).toISOString(), created.data.id);
+  const cases = await jsonRequest(base, "/api/cases");
+  assert.equal(cases.data.length, 1);
+  assert.ok(cases.data[0].actions.some((entry) => entry.label.includes("Journey check-in missed")));
+});
+
+test("disabled voice cannot be opted into and provider errors do not create duplicate calls", async (t) => {
+  const offlineBase = await startTestServer(t, { role: "member", voiceConfig: null });
+  const rejected = await jsonRequest(offlineBase, "/api/check-ins", { method: "POST", body: {
+    destination: "Home", durationMinutes: 30, passcode: "483921", voiceConsent: true, voicePhone: "+15550002222",
+  } });
+  assert.equal(rejected.response.status, 503);
+
+  const config = { accountSid: `AC${"b".repeat(32)}`, authToken: "test-secret", from: "+15550001111", publicOrigin: "https://voice.example.test" };
+  let requests = 0;
+  const base = await startTestServer(t, { role: "member", voiceConfig: config, voiceClient: { calls: { create: async () => { requests++; throw new Error("provider offline"); } } } });
+  const created = await jsonRequest(base, "/api/check-ins", { method: "POST", body: {
+    destination: "Home", durationMinutes: 30, passcode: "483921", voiceConsent: true, voicePhone: "+15550002222",
+  } });
+  const { db, callDueJourneys } = testContexts.get(base);
+  db.prepare("UPDATE check_ins SET next_check_at = ? WHERE id = ?").run(new Date(Date.now() - 1000).toISOString(), created.data.id);
+  await callDueJourneys();
+  await callDueJourneys();
+  assert.equal(requests, 1);
+  assert.equal((await jsonRequest(base, "/api/check-ins")).data[0].lastCallStatus, "failed");
+  assert.equal(db.prepare("SELECT last_check_at FROM check_ins WHERE id = ?").get(created.data.id).last_check_at, null);
+});
+
 test("blocks police assignment and confirmation without an official integration", async (t) => {
   const base = await startTestServer(t, { authenticate: true, role: "operator" });
+  testContexts.get(base).db.prepare(`INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at)
+    VALUES ('police-test', 'Test officer', 'Police', 'Test', 'Test', 'Test', 'police', 'Test', 0, ?)`).run(new Date().toISOString());
   const created = await jsonRequest(base, "/api/cases", {
     method: "POST",
     body: {
@@ -516,18 +819,18 @@ test("blocks police assignment and confirmation without an official integration"
 
   const rejectedAssignment = await jsonRequest(base, `/api/cases/${caseId}/assign`, {
     method: "POST",
-    body: { responderId: "police-01" },
+    body: { responderId: "police-test" },
   });
   assert.equal(rejectedAssignment.response.status, 409);
 
-  const verification = await jsonRequest(base, "/api/responders/police-01/verify", {
+  const verification = await jsonRequest(base, "/api/responders/police-test/verify", {
     method: "POST",
     body: {},
   });
   assert.equal(verification.response.status, 503);
   const assignment = await jsonRequest(base, `/api/cases/${caseId}/assign`, {
     method: "POST",
-    body: { responderId: "police-01" },
+    body: { responderId: "police-test" },
   });
   assert.equal(assignment.response.status, 409);
 

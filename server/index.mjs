@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,7 @@ import {
   startGoogleAuthorization,
 } from "./google-oauth.mjs";
 import { WOMEN_SAFETY_RESOURCES } from "./resources.mjs";
+import { createVoiceService, readVoiceConfig } from "./voice.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 export const databasePath = process.env.RESCUE_DB_PATH || resolve(root, "data", "rescue-demo.sqlite");
@@ -245,25 +246,32 @@ export function createDatabase(path) {
   ensureColumn(db, "cases", "latitude", "REAL");
   ensureColumn(db, "cases", "longitude", "REAL");
   ensureColumn(db, "cases", "trusted_contact_details", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "cases", "assignment_accepted_at", "TEXT");
+  ensureColumn(db, "cases", "assignment_accepted_by", "TEXT");
+  ensureColumn(db, "responders", "phone", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "responders", "operator_user_id", "TEXT");
 
   ensureColumn(db, "case_messages", "sender_role", "TEXT NOT NULL DEFAULT 'operator'");
   ensureColumn(db, "audit_log", "user_id", "TEXT");
+  ensureColumn(db, "check_ins", "checkin_pin_salt", "TEXT");
+  ensureColumn(db, "check_ins", "checkin_pin_hash", "TEXT");
+  ensureColumn(db, "check_ins", "next_check_at", "TEXT");
+  ensureColumn(db, "check_ins", "last_check_at", "TEXT");
+  ensureColumn(db, "check_ins", "voice_consent", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "check_ins", "voice_phone", "TEXT");
+  ensureColumn(db, "check_ins", "voice_language", "TEXT NOT NULL DEFAULT 'en'");
+  db.exec(`CREATE TABLE IF NOT EXISTS journey_call_attempts (
+    id TEXT PRIMARY KEY,
+    check_in_id TEXT NOT NULL REFERENCES check_ins(id),
+    scheduled_for TEXT NOT NULL,
+    call_sid TEXT,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(check_in_id, scheduled_for)
+  )`);
 
-  seedResponders(db);
   return db;
-}
-
-function seedResponders(db) {
-  const count = db.prepare("SELECT COUNT(*) AS count FROM responders").get().count;
-  if (count > 0) return;
-  const insert = db.prepare(`
-    INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const now = new Date().toISOString();
-  insert.run("team-01", "Jordan Lee", "RESCUE Safety Officer", "RESCUE Control Room", "Central", "Available", "control", "RC-•••-104", 1, now);
-  insert.run("team-02", "Sam Rivera", "RESCUE Support Lead", "RESCUE Control Room", "Central", "Available", "control", "RC-•••-208", 1, now);
-  insert.run("police-01", "Taylor Chen", "Police Inspector", "Central Police Station", "Central", "On duty", "police", "PS-•••-317", 0, now);
 }
 
 function recordAudit(db, caseId, actor, label, userId = null) {
@@ -346,6 +354,8 @@ function serializeCheckIn(row) {
   return {
     id: row.id,
     userId: row.user_id,
+    userName: row.user_name || undefined,
+    userPhone: row.user_phone || undefined,
     destination: row.destination,
     durationMinutes: row.duration_minutes,
     notes: row.notes || "",
@@ -356,6 +366,12 @@ function serializeCheckIn(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     completedAt: row.completed_at || null,
+    nextCheckAt: row.next_check_at || null,
+    lastCheckAt: row.last_check_at || null,
+    requiresPasscode: Boolean(row.checkin_pin_hash),
+    voiceCallsEnabled: Boolean(row.voice_consent),
+    voicePhone: row.voice_phone || null,
+    lastCallStatus: row.last_call_status || null,
   };
 }
 
@@ -390,6 +406,8 @@ function serializeCase(db, row) {
     recordingConsent: Boolean(row.recording_consent),
     evidenceConsent: Boolean(row.evidence_consent),
     responderId: row.responder_id || undefined,
+    assignmentAcceptedAt: row.assignment_accepted_at || null,
+    assignmentAcceptedBy: row.assignment_accepted_by || null,
     responderAction: row.responder_action,
     policeConfirmed: Boolean(row.police_confirmed),
     officialActionConfirmed: Boolean(row.official_action_confirmed),
@@ -409,6 +427,9 @@ function serializeResponder(row) {
     verified: Boolean(row.verified),
     kind: row.kind,
     officialId: row.official_id,
+    phone: row.phone || "",
+    operatorUserId: row.operator_user_id || undefined,
+    operatorEmail: row.operator_email || undefined,
   };
 }
 
@@ -527,6 +548,105 @@ function createRescueAlertCase(db, userRow, input = {}) {
   return serializeCase(db, readCaseRow(db, id));
 }
 
+function createRealtimeHub(db) {
+  const clients = new Set();
+
+  function send(client, event, data = {}) {
+    if (client.closed || client.res.writableEnded || client.res.destroyed) return;
+    client.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  return {
+    subscribe(user, req, res) {
+      const client = { userId: user.id, role: user.role, req, res, closed: false, heartbeat: null };
+      clients.add(client);
+      send(client, "connected", { at: new Date().toISOString() });
+      client.heartbeat = setInterval(() => {
+        const current = getSessionUser(db, req);
+        if (!current || current.id !== client.userId || current.role !== client.role) {
+          res.end();
+          return;
+        }
+        send(client, "ping", { at: new Date().toISOString() });
+      }, 25_000);
+
+      return () => {
+        if (client.closed) return;
+        client.closed = true;
+        clearInterval(client.heartbeat);
+        clients.delete(client);
+      };
+    },
+    publish({ userId, includeOperators = true, reason = "workspace-updated" }) {
+      for (const client of clients) {
+        if (client.userId === userId || (includeOperators && client.role === "operator")) {
+          send(client, "workspace", { reason, at: new Date().toISOString() });
+        }
+      }
+    },
+    close() {
+      for (const client of clients) {
+        send(client, "server-closing");
+        client.res.end();
+        client.closed = true;
+        clearInterval(client.heartbeat);
+      }
+      clients.clear();
+    },
+  };
+}
+
+function expireDueCheckIns(db, now = new Date()) {
+  const nowIso = now.toISOString();
+  const missedBefore = new Date(now.getTime() - 2 * 60_000).toISOString();
+  const due = db.prepare(`
+    SELECT check_ins.*, users.id AS owner_id, users.name AS owner_name, users.phone AS owner_phone,
+      users.settings_json AS owner_settings_json
+    FROM check_ins
+    JOIN users ON users.id = check_ins.user_id
+    WHERE check_ins.status = 'active' AND (check_ins.expires_at <= ? OR (check_ins.next_check_at IS NOT NULL AND check_ins.next_check_at <= ?))
+    ORDER BY check_ins.expires_at ASC
+  `).all(nowIso, missedBefore);
+
+  const escalated = [];
+  for (const checkIn of due) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+    const current = db.prepare("SELECT status, expires_at, next_check_at FROM check_ins WHERE id = ?").get(checkIn.id);
+    if (!current || current.status !== "active" || (current.expires_at > nowIso && (!current.next_check_at || current.next_check_at > missedBefore))) {
+      db.exec("COMMIT");
+      continue;
+    }
+    const user = {
+      id: checkIn.owner_id,
+      name: checkIn.owner_name,
+      phone: checkIn.owner_phone,
+      settings_json: checkIn.owner_settings_json,
+    };
+    const reason = current.next_check_at && current.next_check_at <= missedBefore ? "Journey check-in missed" : "Safe-Walk timer expired";
+    const notes = checkIn.notes
+      ? `${reason} (${checkIn.destination}): ${checkIn.notes}`
+      : `${reason} for destination: ${checkIn.destination}`;
+    const createdCase = createRescueAlertCase(db, user, {
+      location: checkIn.location || checkIn.destination,
+      notes,
+    });
+    db.prepare(`
+      UPDATE check_ins
+      SET status = 'escalated', case_id = ?, completed_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'active'
+    `).run(createdCase.id, nowIso, nowIso, checkIn.id);
+    recordAudit(db, createdCase.id, "RESCUE system", `${reason} (${checkIn.destination})`, user.id);
+    escalated.push({ userId: user.id, checkInId: checkIn.id, caseId: createdCase.id });
+    db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  return escalated;
+}
+
 function isAllowedOrigin(origin, req) {
   if (!origin) return true;
   const allowed = new Set(["http://127.0.0.1:5173", "http://localhost:5173"]);
@@ -549,9 +669,33 @@ function isAllowedOrigin(origin, req) {
   return false;
 }
 
-export function createApp({ databasePath: path = ":memory:" } = {}) {
+export function createApp({ databasePath: path = ":memory:", enableBackgroundJobs = false, voiceConfig = readVoiceConfig(), voiceClient } = {}) {
   const db = createDatabase(path);
   const app = express();
+  const realtime = createRealtimeHub(db);
+
+  function publishWorkspace(userId, reason, includeOperators = true) {
+    realtime.publish({ userId, reason, includeOperators });
+  }
+  const voice = createVoiceService({ db, config: voiceConfig, client: voiceClient, onUpdate: publishWorkspace });
+
+  function sweepExpiredCheckIns() {
+    const escalated = expireDueCheckIns(db);
+    for (const item of escalated) {
+      publishWorkspace(item.userId, "safe-walk-expired");
+    }
+    return escalated;
+  }
+
+  const backgroundSweep = enableBackgroundJobs
+    ? setInterval(() => {
+      try {
+        sweepExpiredCheckIns();
+        void voice.callDueJourneys().catch(() => console.error("Journey call scheduling failed."));
+      } catch (error) { console.error("Safe-Walk expiry failed:", error); }
+    }, 1_000)
+    : null;
+  if (enableBackgroundJobs) sweepExpiredCheckIns();
 
   app.disable("x-powered-by");
   app.use(helmet({
@@ -579,12 +723,15 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
   });
 
   app.get("/api/health", (_req, res) => {
-    res.json({ status: "ok", mode: "local-demo", externalIntegrations: false });
+    res.json({ status: "ok", mode: "local-demo", externalIntegrations: voice.enabled });
   });
 
   app.get("/api/resources", (_req, res) => {
     res.json(WOMEN_SAFETY_RESOURCES);
   });
+
+  // Only these signed provider callbacks should be exposed by an HTTPS reverse proxy.
+  app.use("/api/voice", voice.router);
 
   app.get("/api/auth/session", (req, res) => {
     const user = getSessionUser(db, req);
@@ -646,6 +793,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     } catch (error) {
       fail(400, error instanceof Error ? error.message : "Invalid registration input.");
     }
+    if (role !== "member") fail(403, "Operator accounts must be provisioned by an administrator.");
     if (typeof body.password !== "string" || body.password.length < 8 || body.password.length > 128) {
       fail(400, "Password must be between 8 and 128 characters.");
     }
@@ -674,15 +822,21 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     if (typeof body.password !== "string" || body.password.length > 128) {
       fail(400, "Email or password is incorrect.");
     }
+    if (body.requiredRole !== undefined && body.requiredRole !== "operator") {
+      fail(400, "Unsupported sign-in type.");
+    }
     let email;
     try {
-      email = normalizeEmail(body.email);
+      email = normalizeEmail(body.email, { allowLocalOperator: true });
     } catch {
       fail(400, "Email or password is incorrect.");
     }
     const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
     const passwordMatches = await verifyPassword(user, body.password);
     if (!passwordMatches) fail(401, "Email or password is incorrect.");
+    if (body.requiredRole === "operator" && user.role !== "operator") {
+      fail(403, "This account does not have Control Room access.");
+    }
 
     const token = createSession(db, user.id, sessionDurationSeconds);
     setSessionCookie(res, token, sessionDurationSeconds);
@@ -715,11 +869,26 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     return next();
   });
 
+  app.get("/api/events", (req, res) => {
+    res.status(200);
+    res.set({
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders?.();
+    const unsubscribe = realtime.subscribe(req.user, req, res);
+    req.on("close", unsubscribe);
+  });
+
   app.get("/api/profile", (req, res) => {
     const row = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
     if (!row) fail(404, "User not found.");
     res.json(serializeProfile(row));
   });
+
+  app.get("/api/voice", (_req, res) => res.json({ configured: voice.enabled }));
 
   app.put("/api/profile", (req, res) => {
     const row = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
@@ -795,8 +964,9 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     `).run(name, phone, safeWord, JSON.stringify(nextSettings), req.user.id);
     recordAudit(db, null, name, "Safety profile updated", req.user.id);
 
-    const updated = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
-    res.json(serializeProfile(updated));
+    const updated = serializeProfile(db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id));
+    publishWorkspace(req.user.id, "profile-updated", false);
+    res.json(updated);
   });
 
   app.get("/api/contacts", (req, res) => {
@@ -834,6 +1004,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     `).run(id, req.user.id, name, phone, relationship, email, Number(isPrimary), now, now);
 
     const row = db.prepare("SELECT * FROM trusted_contacts WHERE id = ?").get(id);
+    publishWorkspace(req.user.id, "trusted-circle-updated", false);
     res.status(201).json(serializeContact(row));
   });
 
@@ -873,6 +1044,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     `).run(name, phone, relationship, email, Number(isPrimary), now, existing.id, req.user.id);
 
     const updated = db.prepare("SELECT * FROM trusted_contacts WHERE id = ?").get(existing.id);
+    publishWorkspace(req.user.id, "trusted-circle-updated", false);
     res.json(serializeContact(updated));
   });
 
@@ -880,41 +1052,85 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     const result = db.prepare("DELETE FROM trusted_contacts WHERE id = ? AND user_id = ?")
       .run(req.params.id, req.user.id);
     if (result.changes === 0) fail(404, "Trusted contact not found.");
+    publishWorkspace(req.user.id, "trusted-circle-updated", false);
     res.json({ deleted: true, id: req.params.id });
   });
 
   app.get("/api/check-ins", (req, res) => {
-    const rows = db.prepare(`
-      SELECT * FROM check_ins
-      WHERE user_id = ?
-      ORDER BY created_at DESC
-    `).all(req.user.id);
+    sweepExpiredCheckIns();
+    const lastStatus = `(SELECT status FROM journey_call_attempts a WHERE a.check_in_id = check_ins.id ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) AS last_call_status`;
+    const rows = req.user.role === "operator"
+      ? db.prepare(`SELECT check_ins.*, users.name AS user_name, users.phone AS user_phone, ${lastStatus} FROM check_ins JOIN users ON users.id = check_ins.user_id ORDER BY check_ins.created_at DESC`).all()
+      : db.prepare(`SELECT check_ins.*, ${lastStatus} FROM check_ins WHERE user_id = ? AND status = 'active' ORDER BY created_at DESC`).all(req.user.id);
     res.json(rows.map(serializeCheckIn));
   });
 
   app.post("/api/check-ins", (req, res) => {
+    sweepExpiredCheckIns();
+    if (db.prepare("SELECT 1 FROM check_ins WHERE user_id = ? AND status = 'active'").get(req.user.id)) {
+      fail(409, "Finish your active Safe-Walk before starting another.");
+    }
     const body = requireRecord(req.body);
     const destination = requireString(body.destination, "destination", 200);
     const durationMinutes = requireIntInRange(body.durationMinutes, "durationMinutes", 1, 1440);
     const notes = optionalString(body.notes, "notes", 500, "");
     const location = optionalString(body.location, "location", 200, "");
+    const passcode = body.passcode;
+    if (passcode !== undefined && (typeof passcode !== "string" || !/^\d{6}$/.test(passcode))) {
+      fail(400, "Journey passcode must be exactly 6 digits.");
+    }
+    const voiceConsent = body.voiceConsent === undefined ? false : requireBoolean(body.voiceConsent, "voiceConsent");
+    let voicePhone = null;
+    let voiceLanguage = "en";
+    if (voiceConsent) {
+      if (!voice.enabled) fail(503, "Automatic calls are not configured.");
+      if (!passcode) fail(400, "A journey passcode is required for automatic calls.");
+      voicePhone = requireString(body.voicePhone, "voicePhone", 16);
+      if (!/^\+[1-9]\d{7,14}$/.test(voicePhone)) fail(400, "Enter a phone number with country code, such as +919876543210.");
+      if (body.voiceLanguage !== undefined && body.voiceLanguage !== "en" && body.voiceLanguage !== "te") fail(400, "Voice language is not supported.");
+      voiceLanguage = body.voiceLanguage || "en";
+    }
+    const pinSalt = passcode ? randomBytes(16).toString("hex") : null;
+    const pinHash = passcode ? scryptSync(passcode, pinSalt, 32).toString("hex") : null;
     const id = randomUUID();
     const now = new Date();
     const createdAt = now.toISOString();
     const expiresAt = new Date(now.getTime() + durationMinutes * 60_000).toISOString();
+    const nextCheckAt = passcode ? new Date(now.getTime() + 10 * 60_000).toISOString() : null;
 
     db.prepare(`
       INSERT INTO check_ins (
-        id, user_id, destination, duration_minutes, notes, location, status, case_id, expires_at, created_at, updated_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?, NULL)
-    `).run(id, req.user.id, destination, durationMinutes, notes, location, expiresAt, createdAt, createdAt);
+        id, user_id, destination, duration_minutes, notes, location, status, case_id, expires_at, created_at, updated_at, completed_at, checkin_pin_salt, checkin_pin_hash, next_check_at, voice_consent, voice_phone, voice_language
+      ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+    `).run(id, req.user.id, destination, durationMinutes, notes, location, expiresAt, createdAt, createdAt, pinSalt, pinHash, nextCheckAt, Number(voiceConsent), voicePhone, voiceLanguage);
     recordAudit(db, null, req.user.name, `Safe-Walk timer started for ${destination} (${durationMinutes}m)`, req.user.id);
 
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ?").get(id);
+    publishWorkspace(req.user.id, "safe-walk-started");
     res.status(201).json(serializeCheckIn(row));
   });
 
+  app.post("/api/check-ins/:id/verify", rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: "Too many passcode attempts. Try again later." } }), (req, res) => {
+    sweepExpiredCheckIns();
+    const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?").get(req.params.id, req.user.id);
+    if (!row) fail(404, "Journey not found.");
+    if (row.status !== "active" || !row.checkin_pin_hash) fail(409, "This journey does not have an active passcode check-in.");
+    const body = requireRecord(req.body);
+    if (typeof body.passcode !== "string" || !/^\d{6}$/.test(body.passcode)) fail(400, "Enter your six-digit journey passcode.");
+    const actual = scryptSync(body.passcode, row.checkin_pin_salt, 32);
+    const expected = Buffer.from(row.checkin_pin_hash, "hex");
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) fail(403, "Incorrect journey passcode.");
+    const now = new Date();
+    const at = now.toISOString();
+    const next = new Date(now.getTime() + 10 * 60_000).toISOString();
+    db.prepare("UPDATE check_ins SET last_check_at = ?, next_check_at = ?, updated_at = ? WHERE id = ?").run(at, next, at, row.id);
+    recordAudit(db, null, req.user.name, `Journey check-in verified: ${row.destination}`, req.user.id);
+    publishWorkspace(req.user.id, "journey-check-in-verified");
+    res.json(serializeCheckIn(db.prepare("SELECT * FROM check_ins WHERE id = ?").get(row.id)));
+  });
+
   app.post("/api/check-ins/:id/extend", (req, res) => {
+    sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?")
       .get(req.params.id, req.user.id);
     if (!row) fail(404, "Check-in not found.");
@@ -934,10 +1150,12 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     `).run(expiresAt, durationMinutes, updatedAt, row.id, req.user.id);
 
     const updated = db.prepare("SELECT * FROM check_ins WHERE id = ?").get(row.id);
+    publishWorkspace(req.user.id, "safe-walk-extended");
     res.json(serializeCheckIn(updated));
   });
 
   app.post("/api/check-ins/:id/complete", (req, res) => {
+    sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?")
       .get(req.params.id, req.user.id);
     if (!row) fail(404, "Check-in not found.");
@@ -951,10 +1169,12 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     recordAudit(db, null, req.user.name, `Safe-Walk completed safely: ${row.destination}`, req.user.id);
 
     const updated = db.prepare("SELECT * FROM check_ins WHERE id = ?").get(row.id);
+    publishWorkspace(req.user.id, "safe-walk-completed");
     res.json(serializeCheckIn(updated));
   });
 
   app.post("/api/check-ins/:id/escalate", (req, res) => {
+    sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?")
       .get(req.params.id, req.user.id);
     if (!row) fail(404, "Check-in not found.");
@@ -979,6 +1199,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     recordAudit(db, createdCase.id, "RESCUE system", `Escalated from Safe-Walk check-in (${row.destination})`, req.user.id);
 
     const updatedCheckIn = db.prepare("SELECT * FROM check_ins WHERE id = ?").get(row.id);
+    publishWorkspace(req.user.id, "safe-walk-escalated");
     res.json({
       checkIn: serializeCheckIn(updatedCheckIn),
       case: serializeCase(db, readCaseRow(db, createdCase.id)),
@@ -986,9 +1207,10 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
   });
 
   app.get("/api/cases", (req, res) => {
+    sweepExpiredCheckIns();
     const rows = req.user.role === "operator"
       ? db.prepare("SELECT * FROM cases ORDER BY created_at DESC").all()
-      : db.prepare("SELECT * FROM cases WHERE user_id = ? ORDER BY created_at DESC").all(req.user.id);
+      : db.prepare("SELECT * FROM cases WHERE user_id = ? AND status != 'resolved' ORDER BY created_at DESC").all(req.user.id);
     res.json(rows.map((row) => serializeCase(db, row)));
   });
 
@@ -997,6 +1219,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     const userRow = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
     if (!userRow) fail(404, "User not found.");
     const created = createRescueAlertCase(db, userRow, body);
+    publishWorkspace(req.user.id, "rescue-alert-created");
     res.status(201).json(created);
   });
 
@@ -1034,99 +1257,169 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     `).run(location, latitude, longitude, batteryPercent, notes, now, row.id);
     recordAudit(db, row.id, req.user.name, "Live telemetry updated", row.user_id);
 
+    publishWorkspace(row.user_id, "live-telemetry-updated");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
 
-  app.get("/api/responders", (_req, res) => {
-    const rows = db.prepare("SELECT * FROM responders ORDER BY created_at ASC, name ASC").all();
-    res.json(rows.map(serializeResponder));
+  // These IDs were preloaded in earlier demo databases and are not real responders.
+  const exampleResponderIds = new Set(["team-01", "team-02", "police-01"]);
+  function supportRow(id) {
+    return db.prepare(`SELECT responders.*, users.email AS operator_email FROM responders
+      LEFT JOIN users ON users.id = responders.operator_user_id WHERE responders.id = ?`).get(id);
+  }
+  function findOperator(value, existingId = null) {
+    let email;
+    try { email = normalizeEmail(value, { allowLocalOperator: true }); } catch { fail(400, "Enter a valid operator account email."); }
+    const account = db.prepare("SELECT id, role FROM users WHERE email = ?").get(email);
+    if (!account || account.role !== "operator") fail(400, "An existing operator account is required. Provision it before adding the support member.");
+    const other = db.prepare("SELECT id FROM responders WHERE operator_user_id = ? AND id != ?").get(account.id, existingId || "");
+    if (other) fail(409, "This operator account is already linked to another support member.");
+    return account;
+  }
+  function supportPhone(value) {
+    const phone = requireString(value, "phone", 16);
+    if (!/^\+[1-9]\d{7,14}$/.test(phone)) fail(400, "Enter the support phone in international format, such as +919876543210.");
+    return phone;
+  }
+  function publishSupportChange(responderId) {
+    publishWorkspace(null, "responder-directory-updated");
+    const owners = db.prepare("SELECT DISTINCT user_id FROM cases WHERE responder_id = ? AND status != 'resolved' AND user_id IS NOT NULL").all(responderId);
+    for (const owner of owners) publishWorkspace(owner.user_id, "assigned-support-updated", false);
+  }
+
+  app.get("/api/responders", (req, res) => {
+    const rows = req.user.role === "operator"
+      ? db.prepare(`SELECT responders.*, users.email AS operator_email FROM responders
+          LEFT JOIN users ON users.id = responders.operator_user_id ORDER BY responders.created_at ASC, responders.name ASC`).all()
+      : db.prepare(`SELECT responders.* FROM responders WHERE id IN
+          (SELECT responder_id FROM cases WHERE user_id = ? AND status != 'resolved')`).all(req.user.id);
+    const actual = rows.filter((row) => !exampleResponderIds.has(row.id));
+    res.json(actual.map(serializeResponder));
   });
 
   app.post("/api/responders", requireOperator, (req, res) => {
     const body = requireRecord(req.body);
     const name = requireString(body.name, "name", 100);
+    const phone = supportPhone(body.phone);
+    const account = findOperator(body.operatorEmail);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     db.prepare(`
-      INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at)
-      VALUES (?, ?, 'RESCUE Safety Officer', 'RESCUE Control Room', 'Central', 'Pending review', 'control', 'Pending', 0, ?)
-    `).run(id, name, createdAt);
+      INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at, phone, operator_user_id)
+      VALUES (?, ?, 'RESCUE Safety Officer', 'RESCUE Control Room', 'Central', 'Pending review', 'control', 'Pending', 0, ?, ?, ?)
+    `).run(id, name, createdAt, phone, account.id);
     recordAudit(db, null, req.user.name, `Responder profile created for review: ${name}`, req.user.id);
-    res.status(201).json(serializeResponder(db.prepare("SELECT * FROM responders WHERE id = ?").get(id)));
+    publishSupportChange(id);
+    res.status(201).json(serializeResponder(supportRow(id)));
+  });
+
+  app.patch("/api/responders/:id", requireOperator, (req, res) => {
+    const responder = supportRow(req.params.id);
+    if (!responder || exampleResponderIds.has(responder.id)) fail(404, "Support member not found.");
+    if (responder.kind !== "control") fail(403, "Only Control Team profiles can be edited here.");
+    const body = requireRecord(req.body);
+    const name = body.name === undefined ? responder.name : requireString(body.name, "name", 100);
+    const phone = body.phone === undefined ? responder.phone : supportPhone(body.phone);
+    const account = body.operatorEmail === undefined ? null : findOperator(body.operatorEmail, responder.id);
+    const nextOperator = account?.id || responder.operator_user_id;
+    if (nextOperator !== responder.operator_user_id && db.prepare("SELECT 1 FROM cases WHERE responder_id = ? AND status != 'resolved' LIMIT 1").get(responder.id)) {
+      fail(409, "Reassign the active cases before changing this person's linked account.");
+    }
+    const accountChanged = nextOperator !== responder.operator_user_id;
+    db.prepare(`UPDATE responders SET name = ?, phone = ?, operator_user_id = ?,
+      verified = CASE WHEN ? THEN 0 ELSE verified END,
+      availability = CASE WHEN ? THEN 'Pending review' ELSE availability END WHERE id = ?`)
+      .run(name, phone, nextOperator, Number(accountChanged), Number(accountChanged), responder.id);
+    recordAudit(db, null, req.user.name, `Support member profile updated: ${name}`, req.user.id);
+    publishSupportChange(responder.id);
+    res.json(serializeResponder(supportRow(responder.id)));
   });
 
   app.post("/api/responders/:id/verify", requireOperator, (req, res) => {
     const responder = db.prepare("SELECT * FROM responders WHERE id = ?").get(req.params.id);
     if (!responder) fail(404, "Responder not found.");
+    if (exampleResponderIds.has(responder.id)) fail(409, "Example responders cannot be approved or assigned.");
     if (responder.kind !== "control") {
       fail(503, "Official emergency-service verification is not configured in this demo.");
     }
     if (responder.verified) fail(409, "Responder profile is already verified.");
-    const officialId = responder.official_id === "Pending" ? "RC-•••-NEW" : responder.official_id;
+    if (!responder.phone || !responder.operator_user_id || !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id)) {
+      fail(409, "Add a phone number and link an operator account before local approval.");
+    }
+    const officialId = responder.official_id === "Pending" ? "Locally approved" : responder.official_id;
     const availability = responder.availability === "Pending review" ? "Available" : responder.availability;
     db.prepare("UPDATE responders SET verified = 1, official_id = ?, availability = ? WHERE id = ?")
       .run(officialId, availability, responder.id);
     recordAudit(db, null, req.user.name, `Responder profile verified: ${responder.name}`, req.user.id);
-    res.json(serializeResponder(db.prepare("SELECT * FROM responders WHERE id = ?").get(responder.id)));
+    publishSupportChange(responder.id);
+    res.json(serializeResponder(supportRow(responder.id)));
   });
 
-  app.get("/api/audit", (req, res) => {
+  app.get("/api/audit", requireOperator, (req, res) => {
     const caseId = typeof req.query.caseId === "string" ? req.query.caseId : null;
-    if (req.user.role === "operator") {
-      const rows = caseId
-        ? db.prepare("SELECT id, case_id AS caseId, actor, label, at FROM audit_log WHERE case_id = ? ORDER BY at ASC, rowid ASC").all(caseId)
-        : db.prepare("SELECT id, case_id AS caseId, actor, label, at FROM audit_log ORDER BY at DESC, rowid DESC LIMIT 200").all();
-      return res.json(rows);
-    }
-
-    if (caseId) {
-      const row = readCaseRow(db, caseId);
-      if (row.user_id !== req.user.id) {
-        fail(403, "You do not have access to audit logs for this case.");
-      }
-      const rows = db.prepare("SELECT id, case_id AS caseId, actor, label, at FROM audit_log WHERE case_id = ? ORDER BY at ASC, rowid ASC").all(caseId);
-      return res.json(rows);
-    }
-
-    const rows = db.prepare(`
-      SELECT id, case_id AS caseId, actor, label, at
-      FROM audit_log
-      WHERE user_id = ?
-         OR case_id IN (SELECT id FROM cases WHERE user_id = ?)
-      ORDER BY at DESC, rowid DESC
-      LIMIT 200
-    `).all(req.user.id, req.user.id);
+    const rows = caseId
+      ? db.prepare("SELECT id, case_id AS caseId, actor, label, at FROM audit_log WHERE case_id = ? ORDER BY at ASC, rowid ASC").all(caseId)
+      : db.prepare("SELECT id, case_id AS caseId, actor, label, at FROM audit_log ORDER BY at DESC, rowid DESC LIMIT 200").all();
     return res.json(rows);
   });
 
   app.post("/api/cases/:id/acknowledge", requireOperator, (req, res) => {
     const row = readCaseRow(db, req.params.id);
     requireCaseNotResolved(row);
-    if (row.status !== "received") fail(409, "This alert has already been acknowledged.");
+    if (db.prepare("SELECT 1 FROM audit_log WHERE case_id = ? AND label = ?").get(row.id, "Control Team acknowledged the alert")) {
+      fail(409, "This alert has already been acknowledged.");
+    }
     const now = new Date().toISOString();
-    db.prepare("UPDATE cases SET status = 'acknowledged', updated_at = ? WHERE id = ?").run(now, row.id);
+    db.prepare("UPDATE cases SET status = ?, updated_at = ? WHERE id = ?")
+      .run(row.status === "received" ? "acknowledged" : row.status, now, row.id);
     recordAudit(db, row.id, req.user.name, "Control Team acknowledged the alert", row.user_id);
+    publishWorkspace(row.user_id, "case-acknowledged");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
 
   app.post("/api/cases/:id/assign", requireOperator, (req, res) => {
     const row = readCaseRow(db, req.params.id);
     requireCaseNotResolved(row);
+    if (!db.prepare("SELECT 1 FROM audit_log WHERE case_id = ? AND label = ?").get(row.id, "Control Team acknowledged the alert")) {
+      fail(409, "Acknowledge the alert before assigning support.");
+    }
     const body = requireRecord(req.body);
     const responderId = requireString(body.responderId, "responderId", 100);
     const responder = db.prepare("SELECT * FROM responders WHERE id = ?").get(responderId);
     if (!responder) fail(404, "Responder not found.");
+    if (exampleResponderIds.has(responder.id)) fail(409, "Example responders cannot be assigned.");
     if (!responder.verified) fail(409, "Only verified responder profiles may be assigned.");
     if (responder.kind !== "control") {
       fail(503, "Official emergency-service contact is not configured; no official service was contacted.");
     }
+    if (!responder.phone || !responder.operator_user_id || !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id)) {
+      fail(409, "Support member must have a phone number and an active operator account.");
+    }
+    if (row.responder_id === responder.id) fail(409, "This support member is already assigned.");
     const now = new Date().toISOString();
-    const status = row.status === "received" ? "assigned" : row.status;
+    const status = row.status === "in-progress" ? "in-progress" : "assigned";
     db.prepare(`
       UPDATE cases SET responder_id = ?, responder_action = 'Assigned', status = ?,
-      police_confirmed = 0, official_action_confirmed = ?, updated_at = ? WHERE id = ?
+      police_confirmed = 0, official_action_confirmed = ?, assignment_accepted_at = NULL,
+      assignment_accepted_by = NULL, updated_at = ? WHERE id = ?
     `).run(responder.id, status, Number(responder.kind !== "police"), now, row.id);
     recordAudit(db, row.id, req.user.name, `${responder.name} assigned as ${responder.role}`, row.user_id);
+    publishWorkspace(row.user_id, "responder-assigned");
+    res.json(serializeCase(db, readCaseRow(db, row.id)));
+  });
+
+  app.post("/api/cases/:id/accept-assignment", requireOperator, (req, res) => {
+    const row = readCaseRow(db, req.params.id);
+    requireCaseNotResolved(row);
+    if (!row.responder_id) fail(409, "No support member is assigned.");
+    const responder = db.prepare("SELECT * FROM responders WHERE id = ?").get(row.responder_id);
+    if (!responder || responder.operator_user_id !== req.user.id) fail(403, "Only the assigned support member can accept this assignment.");
+    if (row.assignment_accepted_at) fail(409, "This assignment is already accepted.");
+    const now = new Date().toISOString();
+    db.prepare("UPDATE cases SET assignment_accepted_at = ?, assignment_accepted_by = ?, updated_at = ? WHERE id = ?")
+      .run(now, req.user.name, now, row.id);
+    recordAudit(db, row.id, req.user.name, "Assigned support member accepted the case", row.user_id);
+    publishWorkspace(row.user_id, "assignment-accepted");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
 
@@ -1165,6 +1458,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
       WHERE id = ?
     `).run(status, caseStatus, Number(!isPolice), now, row.id);
     recordAudit(db, row.id, req.user.name, `Responder status updated: ${status}${isPolice ? " (awaiting official confirmation)" : ""}`, row.user_id);
+    publishWorkspace(row.user_id, "responder-status-updated");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
 
@@ -1189,6 +1483,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     db.prepare("INSERT INTO case_messages (id, case_id, from_label, sender_role, text, at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(id, row.id, fromLabel, senderRole, text, at);
     recordAudit(db, row.id, isOperator ? req.user.name : req.user.name, isOperator ? "Control Team sent an in-app message" : "Member sent an in-app message", row.user_id);
+    publishWorkspace(row.user_id, "case-message-sent");
     res.status(201).json(serializeCase(db, readCaseRow(db, row.id)));
   });
 
@@ -1212,6 +1507,7 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
       isOwner ? "Case safely ended by user" : "Case resolved by Control Team",
       row.user_id,
     );
+    publishWorkspace(row.user_id, "case-resolved");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
 
@@ -1236,16 +1532,27 @@ export function createApp({ databasePath: path = ":memory:" } = {}) {
     return res.status(500).json({ error: "The server could not complete the request." });
   });
 
-  return { app, db };
+  return {
+    app,
+    db,
+    sweepExpiredCheckIns,
+    callDueJourneys: voice.callDueJourneys,
+    stopBackgroundJobs() {
+      if (backgroundSweep) clearInterval(backgroundSweep);
+      voice.stop();
+      realtime.close();
+    },
+  };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { app, db } = createApp({ databasePath });
+  const { app, db, stopBackgroundJobs } = createApp({ databasePath, enableBackgroundJobs: true });
   const server = app.listen(port, "127.0.0.1", () => {
     console.log(`RESCUE API listening on http://127.0.0.1:${port}`);
     console.log(`SQLite database: ${databasePath}`);
   });
   const shutdown = () => {
+    stopBackgroundJobs();
     server.close(() => {
       db.close();
       process.exit(0);

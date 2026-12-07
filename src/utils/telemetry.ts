@@ -84,6 +84,7 @@ export function formatDateTimeLabel(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString([], {
+    year: "numeric",
     month: "short",
     day: "numeric",
     hour: "numeric",

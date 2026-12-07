@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
 import type {
-  NotifyChannels,
   PrivacyConsents,
   ProfileDangerLevel,
   TapPattern,
@@ -26,9 +25,6 @@ export function SettingsPage({
   const [defaultDangerLevel, setDefaultDangerLevel] = useState<ProfileDangerLevel>(
     profile?.defaultDangerLevel ?? "high",
   );
-  const [notifyChannels, setNotifyChannels] = useState<NotifyChannels>(
-    profile?.notifyChannels ?? { push: true, sms: true, whatsapp: false },
-  );
   const [consents, setConsents] = useState<PrivacyConsents>(
     profile?.consents ?? { shareLocation: false, captureAudio: false, capturePhoto: false },
   );
@@ -42,7 +38,6 @@ export function SettingsPage({
     setTapPattern(profile.tapPattern);
     setSilentAlert(profile.silentAlert);
     setDefaultDangerLevel(profile.defaultDangerLevel);
-    setNotifyChannels(profile.notifyChannels);
     setConsents(profile.consents);
   }, [profile]);
 
@@ -61,7 +56,6 @@ export function SettingsPage({
         tapPattern,
         silentAlert,
         defaultDangerLevel,
-        notifyChannels,
         consents,
       });
       onProfileSaved(updated);
@@ -209,37 +203,6 @@ export function SettingsPage({
         <div style={{ display: "grid", gap: 16 }}>
           <section className="card panel">
             <div className="card-topline">
-              <span className="card-icon">
-                <Icon name="chat" size={18} />
-              </span>
-              <h2 style={{ margin: 0, fontSize: 18 }}>Notification Channels</h2>
-            </div>
-
-            {(
-              [
-                { key: "push", title: "Push notification preference", detail: "Saved only; push delivery is not configured in this demo" },
-                { key: "sms", title: "SMS preference", detail: "Saved only; SMS delivery is not configured in this demo" },
-                { key: "whatsapp", title: "WhatsApp preference", detail: "Saved only; WhatsApp delivery is not configured in this demo" },
-              ] as const
-            ).map((ch) => (
-              <label className="consent-row" key={ch.key}>
-                <span>
-                  <strong style={{ display: "block", fontSize: 14 }}>{ch.title}</strong>
-                  <span style={{ fontSize: 13, color: "var(--slate-600)" }}>{ch.detail}</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={notifyChannels[ch.key]}
-                  onChange={() =>
-                    setNotifyChannels((prev) => ({ ...prev, [ch.key]: !prev[ch.key] }))
-                  }
-                />
-              </label>
-            ))}
-          </section>
-
-          <section className="card panel">
-            <div className="card-topline">
               <span className="card-icon safe">
                 <Icon name="lock" size={18} />
               </span>
@@ -261,42 +224,6 @@ export function SettingsPage({
                 checked={consents.shareLocation}
                 onChange={(event) =>
                   setConsents((prev) => ({ ...prev, shareLocation: event.target.checked }))
-                }
-              />
-            </label>
-
-            <label className="consent-row">
-              <span>
-                <strong style={{ display: "block", fontSize: 14 }}>
-                  Audio recording consent preference
-                </strong>
-                <span style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                  Stored as a preference only; audio recording is not available in this demo.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={consents.captureAudio}
-                onChange={(event) =>
-                  setConsents((prev) => ({ ...prev, captureAudio: event.target.checked }))
-                }
-              />
-            </label>
-
-            <label className="consent-row">
-              <span>
-                <strong style={{ display: "block", fontSize: 14 }}>
-                  Photo/video evidence consent preference
-                </strong>
-                <span style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                  Stays off unless you explicitly opt in; evidence capture is not available in this demo.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={consents.capturePhoto}
-                onChange={(event) =>
-                  setConsents((prev) => ({ ...prev, capturePhoto: event.target.checked }))
                 }
               />
             </label>

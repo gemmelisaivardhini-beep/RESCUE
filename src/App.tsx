@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rescueApi } from "./api";
-import { DiscreetCover } from "./components/DiscreetCover";
-import { FakeCallModal } from "./components/FakeCallModal";
+import { LanguageSelector, useLanguage } from "./language";
 import { Icon, ShieldIcon, type IconName } from "./components/Icons";
 import { ControlRoomPage } from "./pages/ControlRoomPage";
+import { ControlRoomLogin } from "./pages/ControlRoomLogin";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { LandingAuth } from "./pages/LandingAuth";
@@ -44,14 +44,16 @@ function toCaseDanger(level?: string): DangerLevel {
 }
 
 export default function App() {
+  const { tr } = useLanguage();
+  const controlRoomEntry = window.location.pathname.replace(/\/$/, "") === "/control-room";
   const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
   const [authNotice, setAuthNotice] = useState("");
   const [googleEnabled, setGoogleEnabled] = useState(false);
 
-  const [discreetMode, setDiscreetMode] = useState(false);
-  const [fakeCallOpen, setFakeCallOpen] = useState(false);
   const [view, setView] = useState<View>("dashboard");
   const [toast, setToast] = useState("");
+  const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "reconnecting">("connecting");
+  const [clockNow, setClockNow] = useState(() => Date.now());
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [contacts, setContacts] = useState<TrustedContact[]>([]);
@@ -76,27 +78,10 @@ export default function App() {
   const [refreshingTelemetry, setRefreshingTelemetry] = useState(false);
 
   const tapTimes = useRef<number[]>([]);
-  const lastEscTime = useRef<number>(0);
-
-  // Global Esc x 2 Quick Exit trigger
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (discreetMode) return;
-      const now = Date.now();
-      if (now - lastEscTime.current <= 900) {
-        lastEscTime.current = 0;
-        setCountdown(null);
-        setFakeCallOpen(false);
-        setDiscreetMode(true);
-      } else {
-        lastEscTime.current = now;
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [discreetMode]);
-
+    const timer = window.setInterval(() => setClockNow(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
   // Session bootstrap
   useEffect(() => {
     let cancelled = false;
@@ -192,8 +177,8 @@ export default function App() {
   }, [authState, loadWorkspaceData]);
 
   const activeMemberCase = useMemo(
-    () => cases.find((item) => item.status !== "resolved") ?? undefined,
-    [cases],
+    () => cases.find((item) => item.userId === (authState.status === "authenticated" ? authState.user.id : "") && item.status !== "resolved") ?? undefined,
+    [cases, authState],
   );
 
   useEffect(() => {
@@ -237,31 +222,45 @@ export default function App() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, [activeMemberCase?.id, activeMemberCase?.locationConsent, profile?.consents.shareLocation]);
 
-  // Refresh open cases for the member dashboard and Control Room.
+  // Server events invalidate local data; polling catches missed events and reconnections.
   useEffect(() => {
     if (authState.status !== "authenticated") return;
-    const shouldPoll =
-      (authState.user.role === "operator" && view === "control") || Boolean(activeMemberCase);
-    if (!shouldPoll) return;
-
     let active = true;
-    const timer = window.setInterval(() => {
-      Promise.all([rescueApi.cases(), rescueApi.responders()])
-        .then(([latestCases, latestResponders]) => {
-          if (!active) return;
-          setCases(latestCases);
-          setResponders(latestResponders);
-        })
-        .catch(() => {
-          // Silently retry next tick
-        });
-    }, 5000);
+    let syncing = false;
+    let pending = false;
+    const refresh = async () => {
+      if (syncing) { pending = true; return; }
+      syncing = true;
+      do {
+        pending = false;
+        try {
+          const [latestCases, latestResponders, latestCheckIns] = await Promise.all([
+            rescueApi.cases(), rescueApi.responders(), rescueApi.getCheckIns(),
+          ]);
+          if (active) {
+            setCases(latestCases);
+            setResponders(latestResponders);
+            setCheckIns(latestCheckIns);
+            setSelectedCaseId((prev) => prev || latestCases[0]?.id || "");
+          }
+        } catch {
+          // Keep the last known state and retry shortly.
+        }
+      } while (pending && active);
+      syncing = false;
+    };
+    const events = new EventSource("/api/events");
+    events.onopen = () => { if (active) { setLiveStatus("live"); void refresh(); } };
+    events.onerror = () => { if (active) setLiveStatus("reconnecting"); };
+    events.addEventListener("workspace", () => void refresh());
+    const timer = window.setInterval(() => void refresh(), 15_000);
 
     return () => {
       active = false;
+      events.close();
       window.clearInterval(timer);
     };
-  }, [authState, view, activeMemberCase]);
+  }, [authState]);
 
   // Three-second cancelable RESCUE Alert countdown.
   useEffect(() => {
@@ -299,7 +298,7 @@ export default function App() {
           batteryPercent: telemetry.batteryPercent,
         })
         .then((created) => {
-          setCases((prev) => [created, ...prev]);
+          setCases((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
           setSelectedCaseId(created.id);
           setSelectedTags([]);
           setAlertNotes("");
@@ -417,10 +416,6 @@ export default function App() {
     }
   }
 
-  if (discreetMode) {
-    return <DiscreetCover onReturn={() => setDiscreetMode(false)} />;
-  }
-
   if (authState.status === "checking") {
     return (
       <div className="landing-shell">
@@ -436,15 +431,7 @@ export default function App() {
               <span className="brand-sub">Women&apos;s Safety &amp; Support</span>
             </span>
           </div>
-          <button
-            type="button"
-            className="quick-exit-btn"
-            onClick={() => setDiscreetMode(true)}
-          >
-            <Icon name="exit" size={16} />
-            <span>Quick Exit</span>
-            <span className="quick-exit-kbd">Esc×2</span>
-          </button>
+          <LanguageSelector />
         </header>
         <main className="landing-main" style={{ display: "grid", placeItems: "center" }}>
           <p style={{ color: "var(--slate-600)", fontSize: 15 }}>Restoring your session…</p>
@@ -454,6 +441,9 @@ export default function App() {
   }
 
   if (authState.status === "unauthenticated") {
+    if (controlRoomEntry) {
+      return <ControlRoomLogin initialNotice={authNotice} onAuthenticated={(user) => { setAuthNotice(""); setAuthState({ status: "authenticated", user }); setView("control"); }} />;
+    }
     return (
       <LandingAuth
         googleEnabled={googleEnabled}
@@ -463,9 +453,12 @@ export default function App() {
           setAuthState({ status: "authenticated", user });
           setView(user.role === "operator" ? "control" : "dashboard");
         }}
-        onQuickExit={() => setDiscreetMode(true)}
       />
     );
+  }
+
+  if (controlRoomEntry && authState.user.role !== "operator") {
+    return <div className="landing-shell"><header className="topbar"><a className="brand" href="/"><span className="brand-mark"><ShieldIcon size={22} /></span><span className="brand-name">RESCUE<span className="brand-period">.</span></span></a><LanguageSelector /></header><main className="landing-main"><section className="auth-card control-access-card"><div className="eyebrow">{tr("CONTROL ROOM ACCESS", "కంట్రోల్ రూమ్ ప్రవేశం")}</div><h1>{tr("Operator account required", "ఆపరేటర్ ఖాతా అవసరం")}</h1><p>{tr("The current account is a member account. Only authorized operators can view and manage Control Room cases.", "ప్రస్తుత ఖాతా సభ్యుని ఖాతా. అధీకృత ఆపరేటర్లు మాత్రమే కంట్రోల్ రూమ్ కేసులను చూడగలరు మరియు నిర్వహించగలరు.")}</p><div className="control-access-actions"><button type="button" className="button button-primary" onClick={() => void handleSignOut()}>{tr("Sign out and switch account", "సైన్ అవుట్ చేసి ఖాతా మార్చండి")}</button><a className="button" href="/">{tr("Return to My Safety", "నా భద్రతకు తిరిగి వెళ్లండి")}</a></div></section></main></div>;
   }
 
   const user = authState.user;
@@ -473,24 +466,25 @@ export default function App() {
   const openCasesCount = cases.filter((c) => c.status !== "resolved").length;
   const activeResponder = responders.find((r) => r.id === activeMemberCase?.responderId);
   const visibleResponder = activeResponder?.kind === "control" ? activeResponder : undefined;
+  const dueJourney = checkIns.find((item) => item.userId === user.id && item.status === "active" && item.nextCheckAt && Date.parse(item.nextCheckAt) <= clockNow);
 
   const navItems: { id: View; label: string; icon: IconName; badge?: number }[] = [
-    { id: "dashboard", label: "My Safety", icon: "home" },
+    { id: "dashboard", label: tr("My Safety", "నా భద్రత"), icon: "home" },
     {
       id: "safewalk",
-      label: "Safe-Walk",
+      label: tr("Safe Journey", "సురక్షిత ప్రయాణం"),
       icon: "walk",
       badge: activeCheckInCount > 0 ? activeCheckInCount : undefined,
     },
-    { id: "contacts", label: "Trusted Circle", icon: "users" },
-    { id: "resources", label: "24/7 Helplines", icon: "book" },
-    { id: "history", label: "History", icon: "history" },
-    { id: "settings", label: "Settings", icon: "settings" },
+    { id: "contacts", label: tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు"), icon: "users" },
+    { id: "resources", label: tr("Helplines", "సహాయ నంబర్లు"), icon: "book" },
+    ...(user.role === "operator" ? [{ id: "history" as const, label: tr("History", "చరిత్ర"), icon: "history" as const }] : []),
+    { id: "settings", label: tr("Settings", "సెట్టింగ్‌లు"), icon: "settings" },
     ...(user.role === "operator"
       ? [
           {
             id: "control" as const,
-            label: "Control Room",
+            label: tr("Control Room", "కంట్రోల్ రూమ్"),
             icon: "control" as const,
             badge: openCasesCount > 0 ? openCasesCount : undefined,
           },
@@ -499,7 +493,7 @@ export default function App() {
   ];
 
   const effectiveView: View =
-    view === "control" && user.role !== "operator" ? "dashboard" : view;
+    (view === "control" || view === "history") && user.role !== "operator" ? "dashboard" : view;
 
   return (
     <div className="app-shell">
@@ -522,27 +516,12 @@ export default function App() {
         </button>
 
         <div className="topbar-right">
-          <button
-            type="button"
-            className="button button-small"
-            onClick={() => setFakeCallOpen(true)}
-            aria-label="Simulate incoming call"
-          >
-            <Icon name="phoneCall" size={15} />
-            <span>Fake Call</span>
-          </button>
-
-          <button
-            type="button"
-            className="quick-exit-btn"
-            onClick={() => setDiscreetMode(true)}
-            aria-label="Quick Exit to discreet weather page (or press Escape twice)"
-          >
-            <Icon name="exit" size={16} />
-            <span>Quick Exit</span>
-            <span className="quick-exit-kbd">Esc×2</span>
-          </button>
-
+          <LanguageSelector />
+          {user.role === "member" && <a className="button button-small" href="/control-room"><Icon name="control" size={15} />{tr("Control Room sign in", "కంట్రోల్ రూమ్ సైన్ ఇన్")}</a>}
+          <span className="status-pill" role="status" title="Connection to the local RESCUE server">
+            <span className={`status-dot ${liveStatus === "live" ? "green" : "amber"}`} />
+            {liveStatus === "live" ? "Live" : liveStatus === "connecting" ? "Connecting" : "Reconnecting"}
+          </span>
           <button
             type="button"
             className="profile-pill"
@@ -560,7 +539,7 @@ export default function App() {
             className="button button-quiet button-small"
             onClick={handleSignOut}
           >
-            Sign out
+            {tr("Sign out", "సైన్ అవుట్")}
           </button>
         </div>
       </header>
@@ -600,14 +579,14 @@ export default function App() {
 
           <div className="sidebar-bottom">
             <div className="help-card">
-              <strong>Here whenever you need us.</strong>
-              <p>Need to leave the screen fast? Press Escape twice or click Quick Exit.</p>
+              <strong>{tr("Need help?", "సహాయం కావాలా?")}</strong>
+              <p>{tr("Find emergency and support numbers.", "అత్యవసర మరియు సహాయ నంబర్లను చూడండి.")}</p>
               <button
                 type="button"
                 className="button button-small"
                 onClick={() => setView("resources")}
               >
-                24/7 Helplines
+                {tr("View helplines", "సహాయ నంబర్లు")}
               </button>
             </div>
             <div className="sidebar-foot">RESCUE · Women&apos;s Safety &amp; Support</div>
@@ -615,6 +594,7 @@ export default function App() {
         </aside>
 
         <main className="main-content">
+          {dueJourney && effectiveView !== "safewalk" && <div className="journey-reminder" role="status"><span>{tr("Journey check-in is due. Enter your passcode now.", "ప్రయాణ చెక్ ఇన్ సమయం వచ్చింది. ఇప్పుడే మీ పాస్‌కోడ్ నమోదు చేయండి.")}</span><button className="button button-small" onClick={() => setView("safewalk")}>{tr("Check in", "చెక్ ఇన్")}</button></div>}
           {effectiveView === "dashboard" && (
             <DashboardPage
               user={user}
@@ -652,21 +632,20 @@ export default function App() {
               onRefreshCaseLocation={handleRefreshCaseLocation}
               onSendMessage={handleSendMemberMessage}
               onCloseCase={handleCloseMemberCase}
-              onOpenFakeCall={() => setFakeCallOpen(true)}
               onNavigate={(next) => setView(next)}
             />
           )}
 
           {effectiveView === "safewalk" && (
             <SafeWalkPage
-              checkIns={checkIns}
+              checkIns={checkIns.filter((item) => item.userId === user.id && item.status === "active")}
               telemetry={telemetry}
               onRefreshCheckIns={async () => {
                 const latest = await rescueApi.getCheckIns();
                 setCheckIns(latest);
               }}
               onEscalatedCase={(createdCase) => {
-                setCases((prev) => [createdCase, ...prev]);
+                setCases((prev) => [createdCase, ...prev.filter((item) => item.id !== createdCase.id)]);
                 setSelectedCaseId(createdCase.id);
                 setView("dashboard");
               }}
@@ -688,7 +667,7 @@ export default function App() {
 
           {effectiveView === "resources" && <ResourcesPage />}
 
-          {effectiveView === "history" && (
+          {effectiveView === "history" && user.role === "operator" && (
             <HistoryPage cases={cases} checkIns={checkIns} />
           )}
 
@@ -710,7 +689,9 @@ export default function App() {
 
           {effectiveView === "control" && user.role === "operator" && (
             <ControlRoomPage
+              user={user}
               cases={cases}
+              checkIns={checkIns}
               responders={responders}
               selectedId={selectedCaseId}
               onSelectCase={setSelectedCaseId}
@@ -725,17 +706,11 @@ export default function App() {
           <footer className="page-footer">
             <span>RESCUE · Women&apos;s Safety &amp; Support</span>
             <span>
-              RESCUE Alert connects you to the RESCUE Control Team and trusted contacts. External
-              notifications and official emergency-service integrations are not configured in this
-              demo. In immediate life-threatening danger, call local emergency services directly.
+              {tr("This demo creates local cases only. Trusted contacts and emergency services are not notified. In immediate danger, call local emergency services directly.", "ఈ డెమో స్థానిక కేసులను మాత్రమే సృష్టిస్తుంది. పరిచయాలకు లేదా అత్యవసర సేవలకు సమాచారం పంపబడదు. తక్షణ ప్రమాదంలో స్థానిక అత్యవసర సేవలకు నేరుగా కాల్ చేయండి.")}
             </span>
           </footer>
         </main>
       </div>
-
-      {fakeCallOpen && (
-        <FakeCallModal callerName="Mom" callerLabel="Mobile" onClose={() => setFakeCallOpen(false)} />
-      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

@@ -23,9 +23,11 @@ export const DEFAULT_USER_SETTINGS = {
   quickExitUrl: "",
 };
 
-export function normalizeEmail(value) {
+export function normalizeEmail(value, { allowLocalOperator = false } = {}) {
   if (typeof value !== "string") throw new Error("Enter a valid email address.");
   const email = value.trim().toLowerCase();
+  // This explicitly provisioned local-demo operator identifier is not a deliverable email address.
+  if (allowLocalOperator && email === "controlroom@paderu") return email;
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("Enter a valid email address.");
   }
@@ -48,8 +50,8 @@ export function normalizeRole(value, defaultRole = "member") {
 }
 
 export async function createUser(db, emailValue, password, options = {}) {
-  const email = normalizeEmail(emailValue);
   const role = normalizeRole(options.role, "member");
+  const email = normalizeEmail(emailValue, { allowLocalOperator: role === "operator" });
   const name = options.name === undefined
     ? (email.split("@")[0].slice(0, 80) || "RESCUE Member")
     : normalizeName(options.name);

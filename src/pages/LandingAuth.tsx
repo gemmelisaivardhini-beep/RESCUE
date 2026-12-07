@@ -1,26 +1,25 @@
 import { useEffect, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
-import type { AuthUser, ResourcesPayload, UserRole } from "../types";
+import type { AuthUser, ResourcesPayload } from "../types";
 import { ResourcesPage } from "./ResourcesPage";
+import { LanguageSelector, useLanguage } from "../language";
 
 export function LandingAuth({
   googleEnabled,
   initialNotice,
   onAuthenticated,
-  onQuickExit,
 }: {
   googleEnabled: boolean;
   initialNotice: string;
   onAuthenticated: (user: AuthUser) => void;
-  onQuickExit: () => void;
 }) {
+  const { tr } = useLanguage();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [showPublicResources, setShowPublicResources] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<UserRole>("member");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialNotice);
   const [resources, setResources] = useState<ResourcesPayload | null>(null);
@@ -69,7 +68,6 @@ export function LandingAuth({
           name: name.trim(),
           email: email.trim(),
           password,
-          role,
         });
         onAuthenticated(res.user);
       }
@@ -101,23 +99,18 @@ export function LandingAuth({
         </button>
 
         <div className="topbar-right">
+          <LanguageSelector />
+          <a className="button button-small" href="/control-room">
+            <Icon name="control" size={15} />
+            {tr("Control Room sign in", "కంట్రోల్ రూమ్ సైన్ ఇన్")}
+          </a>
           <button
             type="button"
             className="button button-small"
             onClick={() => setShowPublicResources((prev) => !prev)}
           >
             <Icon name="phone" size={15} />
-            {showPublicResources ? "Sign In / Register" : "24/7 Helplines"}
-          </button>
-          <button
-            type="button"
-            className="quick-exit-btn"
-            onClick={onQuickExit}
-            aria-label="Quick Exit to discreet weather page (or press Escape twice)"
-          >
-            <Icon name="exit" size={16} />
-            <span>Quick Exit</span>
-            <span className="quick-exit-kbd">Esc×2</span>
+            {showPublicResources ? tr("Sign in / Register", "సైన్ ఇన్ / నమోదు") : tr("Helplines", "సహాయ నంబర్లు")}
           </button>
         </div>
       </header>
@@ -134,13 +127,10 @@ export function LandingAuth({
               <section className="landing-hero">
                 <div className="eyebrow">RESCUE · WOMEN&apos;S SAFETY &amp; SUPPORT</div>
                 <h1>
-                  Calm, immediate support <span>on your terms.</span>
+                  {tr("Your safety,", "మీ భద్రత,")} <span>{tr("within reach.", "మీ చేతుల్లో.")}</span>
                 </h1>
                 <p className="landing-lead">
-                  RESCUE brings discreet RESCUE Alert cases, Safe-Walk timed check-ins, trusted circle
-                  coordination, 24/7 verified helplines, and instant Quick Exit privacy together in
-                  one supportive space built for women. This is a local demo; external alerts are
-                  not delivered.
+                  {tr("Create a local safety alert, share your journey and check in along the way. External alerts and automatic calls require configuration.", "స్థానిక భద్రతా హెచ్చరికను సృష్టించండి మరియు ప్రయాణంలో చెక్ ఇన్ చేయండి. బాహ్య హెచ్చరికలు మరియు ఆటోమేటిక్ కాల్స్‌కు కాన్ఫిగరేషన్ అవసరం.")}
                 </p>
 
                 <div className="landing-cta-row">
@@ -150,14 +140,14 @@ export function LandingAuth({
                     onClick={() => setShowPublicResources(true)}
                   >
                     <Icon name="phone" size={17} />
-                    Explore 24/7 Emergency Helplines
+                    {tr("View helplines", "సహాయ నంబర్లు చూడండి")}
                   </button>
                   <button
                     type="button"
                     className="button"
                     onClick={() => setMode("register")}
                   >
-                    Create Free Safety Account
+                    {tr("Create an account", "ఖాతా సృష్టించండి")}
                   </button>
                 </div>
 
@@ -166,40 +156,36 @@ export function LandingAuth({
                     <span className="feature-tile-icon">
                       <ShieldIcon size={18} />
                     </span>
-                    <h3>RESCUE Alert Shield</h3>
+                    <h3>{tr("RESCUE Alert", "RESCUE హెచ్చరిక")}</h3>
                     <p>
-                      Rapid-tap activation, silent mode, consent-based location sharing, and local
-                      demo chat.
+                      {tr("Create an alert with a few taps and share your location with consent.", "కొన్ని ట్యాప్‌లతో హెచ్చరికను సృష్టించండి మరియు అనుమతితో మీ స్థలాన్ని పంచుకోండి.")}
                     </p>
                   </div>
                   <div className="feature-tile">
                     <span className="feature-tile-icon">
                       <Icon name="walk" size={18} />
                     </span>
-                    <h3>Safe-Walk Timer</h3>
+                    <h3>{tr("Safe Journey", "సురక్షిత ప్రయాణం")}</h3>
                     <p>
-                      Set your route and arrival time. A RESCUE Alert case is created if you
-                      don&apos;t check in safely.
+                      {tr("Set your route and check in during your journey.", "మీ మార్గాన్ని సెట్ చేసి ప్రయాణంలో చెక్ ఇన్ చేయండి.")}
                     </p>
                   </div>
                   <div className="feature-tile">
                     <span className="feature-tile-icon">
                       <Icon name="users" size={18} />
                     </span>
-                    <h3>Trusted Circle</h3>
+                    <h3>{tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు")}</h3>
                     <p>
-                      Keep family and friends one tap away with priority contacts, relationships,
-                      and direct call buttons.
+                      {tr("Keep trusted people and their contact details together.", "విశ్వసనీయ వ్యక్తులు మరియు వారి ఫోన్ వివరాలను ఒకేచోట ఉంచండి.")}
                     </p>
                   </div>
                   <div className="feature-tile">
                     <span className="feature-tile-icon">
-                      <Icon name="exit" size={18} />
+                      <Icon name="chat" size={18} />
                     </span>
-                    <h3>Quick Exit (Esc×2)</h3>
+                    <h3>{tr("Control Room", "కంట్రోల్ రూమ్")}</h3>
                     <p>
-                      Instantly switch screens to neutral Weather &amp; Botanical Notes whenever you
-                      need privacy.
+                      {tr("Review alerts and communicate with the local support team.", "హెచ్చరికలను చూడండి మరియు స్థానిక సహాయ బృందంతో మాట్లాడండి.")}
                     </p>
                   </div>
                 </div>
@@ -217,7 +203,7 @@ export function LandingAuth({
                       setError("");
                     }}
                   >
-                    Sign In
+                    {tr("Sign In", "సైన్ ఇన్")}
                   </button>
                   <button
                     type="button"
@@ -229,20 +215,20 @@ export function LandingAuth({
                       setError("");
                     }}
                   >
-                    Create Account
+                    {tr("Create Account", "ఖాతా సృష్టించండి")}
                   </button>
                 </div>
 
                 <div className="eyebrow">
-                  {mode === "login" ? "WELCOME BACK" : "GET STARTED IN SECONDS"}
+                  {mode === "login" ? tr("WELCOME BACK", "తిరిగి స్వాగతం") : tr("GET STARTED", "ప్రారంభించండి")}
                 </div>
                 <h2 id="auth-heading">
-                  {mode === "login" ? "Sign in to RESCUE" : "Create your RESCUE account"}
+                  {mode === "login" ? tr("Sign in to RESCUE", "RESCUE లో సైన్ ఇన్ చేయండి") : tr("Create your RESCUE account", "RESCUE ఖాతా సృష్టించండి")}
                 </h2>
                 <p className="auth-description">
                   {mode === "login"
-                    ? "Access your safety dashboard, Safe-Walk timer, and trusted circle."
-                    : "Choose personal safety access or join as a responder / control room operator."}
+                    ? tr("Access your safety dashboard and journey check-ins.", "మీ భద్రతా డాష్‌బోర్డ్ మరియు ప్రయాణ చెక్ ఇన్‌లను చూడండి.")
+                    : tr("Create a personal safety account. Operator accounts are provisioned separately.", "వ్యక్తిగత భద్రతా ఖాతాను సృష్టించండి. ఆపరేటర్ ఖాతాలు విడిగా అందించబడతాయి.")}
                 </p>
 
                 {error && (
@@ -273,31 +259,7 @@ export function LandingAuth({
                   {mode === "register" && (
                     <>
                       <div className="field-group">
-                        <span className="field-label">Account type</span>
-                        <div className="role-toggle">
-                          <button
-                            type="button"
-                            className={`role-option ${role === "member" ? "selected" : ""}`}
-                            onClick={() => setRole("member")}
-                            aria-pressed={role === "member"}
-                          >
-                            <strong>Personal Safety</strong>
-                            <span>RESCUE Alert, Safe-Walk &amp; Circle</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`role-option ${role === "operator" ? "selected" : ""}`}
-                            onClick={() => setRole("operator")}
-                            aria-pressed={role === "operator"}
-                          >
-                            <strong>Responder / Control Room</strong>
-                            <span>Triage &amp; dispatch support</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="field-group">
-                        <label htmlFor="auth-name">Full name</label>
+                        <label htmlFor="auth-name">{tr("Full name", "పూర్తి పేరు")}</label>
                         <input
                           id="auth-name"
                           className="field-input"
@@ -314,7 +276,7 @@ export function LandingAuth({
                   )}
 
                   <div className="field-group">
-                    <label htmlFor="auth-email">Email address</label>
+                    <label htmlFor="auth-email">{tr("Email address", "ఇమెయిల్ చిరునామా")}</label>
                     <input
                       id="auth-email"
                       className="field-input"
@@ -329,7 +291,7 @@ export function LandingAuth({
                   </div>
 
                   <div className="field-group">
-                    <label htmlFor="auth-password">Password</label>
+                    <label htmlFor="auth-password">{tr("Password", "పాస్‌వర్డ్")}</label>
                     <input
                       id="auth-password"
                       className="field-input"
@@ -355,8 +317,8 @@ export function LandingAuth({
                         ? "Signing in…"
                         : "Creating account…"
                       : mode === "login"
-                        ? "Sign In"
-                        : "Create Account"}
+                        ? tr("Sign In", "సైన్ ఇన్")
+                        : tr("Create Account", "ఖాతా సృష్టించండి")}
                   </button>
                 </form>
               </section>

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon } from "../components/Icons";
-import type { AuditEntry, RescueCase, Responder } from "../types";
+import { CaseProgress } from "../components/CaseProgress";
+import type { AuditEntry, AuthUser, CheckIn, RescueCase, Responder } from "../types";
+import { useLanguage } from "../language";
 import { formatDateTimeLabel, formatTimeLabel } from "../utils/telemetry";
 
 const RESPONDER_STATUSES = [
@@ -16,7 +18,9 @@ const RESPONDER_STATUSES = [
 ];
 
 export function ControlRoomPage({
+  user,
   cases,
+  checkIns,
   responders,
   selectedId,
   onSelectCase,
@@ -24,7 +28,9 @@ export function ControlRoomPage({
   onRespondersUpdated,
   onToast,
 }: {
+  user: AuthUser;
   cases: RescueCase[];
+  checkIns: CheckIn[];
   responders: Responder[];
   selectedId: string;
   onSelectCase: (id: string) => void;
@@ -32,8 +38,13 @@ export function ControlRoomPage({
   onRespondersUpdated: (items: Responder[]) => void;
   onToast: (msg: string) => void;
 }) {
+  const { tr } = useLanguage();
   const [tab, setTab] = useState<"cases" | "directory" | "audit">("cases");
   const [newResponderName, setNewResponderName] = useState("");
+  const [responderPhone, setResponderPhone] = useState("");
+  const [responderEmail, setResponderEmail] = useState("");
+  const [editingResponderId, setEditingResponderId] = useState<string | null>(null);
+  const [savingResponder, setSavingResponder] = useState(false);
   const [chatText, setChatText] = useState("");
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -55,7 +66,7 @@ export function ControlRoomPage({
     (action) => action.label === "Control Team acknowledged the alert",
   );
   const verifiedResponders = responders.filter(
-    (item) => item.verified && item.kind === "control",
+    (item) => item.verified && item.kind === "control" && Boolean(item.phone && item.operatorUserId),
   );
 
   useEffect(() => {
@@ -76,28 +87,39 @@ export function ControlRoomPage({
     return () => {
       cancelled = true;
     };
-  }, [tab, onToast]);
+  }, [tab, onToast, cases]);
 
   async function runCaseAction(promise: Promise<RescueCase>, successMsg?: string) {
     try {
       const updated = await promise;
       onCaseUpdated(updated);
       if (successMsg) onToast(successMsg);
+      return true;
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Action failed.");
+      return false;
     }
   }
 
   async function handleAddResponder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!newResponderName.trim()) return;
+    setSavingResponder(true);
     try {
-      const created = await rescueApi.addResponder(newResponderName.trim());
-      onRespondersUpdated([...responders, created]);
+      const body = { name: newResponderName.trim(), phone: responderPhone.trim(), operatorEmail: responderEmail.trim() };
+      const saved = editingResponderId
+        ? await rescueApi.updateResponder(editingResponderId, body)
+        : await rescueApi.addResponder(body);
+      onRespondersUpdated(editingResponderId ? responders.map((item) => item.id === saved.id ? saved : item) : [...responders, saved]);
       setNewResponderName("");
-      onToast(`Added ${created.name} (pending verification).`);
+      setResponderPhone("");
+      setResponderEmail("");
+      setEditingResponderId(null);
+      onToast(`Saved ${saved.name}. Local approval may be required before assignment.`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not add responder.");
+    } finally {
+      setSavingResponder(false);
     }
   }
 
@@ -105,7 +127,7 @@ export function ControlRoomPage({
     try {
       const verified = await rescueApi.verifyResponder(responder.id);
       onRespondersUpdated(responders.map((r) => (r.id === verified.id ? verified : r)));
-      onToast(`${verified.name} verified for dispatch.`);
+      onToast(`${verified.name} locally approved for assignment.`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not verify responder.");
     }
@@ -115,8 +137,7 @@ export function ControlRoomPage({
     event.preventDefault();
     if (!selected || !chatText.trim()) return;
     const message = chatText.trim();
-    await runCaseAction(rescueApi.sendMessage(selected.id, message));
-    setChatText("");
+    if (await runCaseAction(rescueApi.sendMessage(selected.id, message))) setChatText("");
   }
 
   return (
@@ -125,11 +146,11 @@ export function ControlRoomPage({
         <div>
           <div className="eyebrow">OPERATOR CONSOLE</div>
           <h1>
-            RESCUE Control Room<span>.</span>
+            {tr("RESCUE Control Room", "RESCUE కంట్రోల్ రూమ్")}<span>.</span>
           </h1>
           <p>
-            Triage local demo alerts, coordinate support, and communicate with members. No external
-            notifications or official emergency-service integration is configured.
+            Review incoming local cases, assign a support member, and communicate with members.
+            Assignments do not automatically notify or call support members.
           </p>
         </div>
         <div className="duration-chips" role="tablist" aria-label="Control Room sections">
@@ -159,12 +180,15 @@ export function ControlRoomPage({
 
       {tab === "cases" && (
         <>
+          {checkIns.some((item) => item.status === "active") && <section className="card panel" style={{ marginBottom: 16 }}>
+            <div className="section-heading"><div><div className="eyebrow">{tr("JOURNEY MONITOR", "ప్రయాణ పర్యవేక్షణ")}</div><h2>{tr("Active journeys", "ప్రస్తుత ప్రయాణాలు")}</h2></div></div>
+            <div className="journey-monitor">{checkIns.filter((item) => item.status === "active").map((item) => <article key={item.id} className="journey-monitor-item"><strong>{item.userName || "Member"} · {item.destination}</strong><span>{tr("Location", "స్థలం")}: {item.location || tr("Not provided", "అందించలేదు")}</span><span>{tr("Next check-in", "తదుపరి చెక్ ఇన్")}: {item.nextCheckAt ? formatDateTimeLabel(item.nextCheckAt) : tr("Not set", "సెట్ చేయలేదు")}</span><span>{tr("Automated call", "ఆటోమేటిక్ కాల్")}: {item.voiceCallsEnabled ? (item.lastCallStatus || tr("scheduled", "షెడ్యూల్ చేయబడింది")) : tr("off", "ఆఫ్")}</span>{(item.voicePhone || item.userPhone) && <a className="button button-small" href={`tel:${(item.voicePhone || item.userPhone || "").replace(/[^\d+]/g, "")}`}>{tr("Call member manually", "వ్యక్తికి కాల్ చేయండి")}</a>}</article>)}</div>
+          </section>}
           {orderedCases.length === 0 ? (
             <div className="card panel">
               <strong>No active or recorded RESCUE Alert cases.</strong>
               <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 14 }}>
-                New RESCUE Alerts and escalated Safe-Walk timers appear here via 5-second local
-                polling.
+                New RESCUE Alerts and escalated Safe-Walk timers appear here as they arrive.
               </p>
             </div>
           ) : (
@@ -176,7 +200,7 @@ export function ControlRoomPage({
                     <h2 style={{ fontSize: 18 }}>Alert Queue</h2>
                   </div>
                   <span className="status-pill">
-                    <span className="status-dot green" /> Updates every 5s
+                    <span className="status-dot green" /> Live queue
                   </span>
                 </div>
                 <div className="queue-list">
@@ -204,6 +228,7 @@ export function ControlRoomPage({
                         )}{" "}
                         min · {formatTimeLabel(item.createdAt)} · {item.location}
                       </span>
+                      <span style={{ fontSize: 12, color: "var(--slate-600)" }}>{tr("Battery", "బ్యాటరీ")}: {item.batteryPercent === null ? tr("Not reported", "అందుబాటులో లేదు") : `${item.batteryPercent}%`}</span>
                     </button>
                   ))}
                 </div>
@@ -211,6 +236,20 @@ export function ControlRoomPage({
 
               {selected && (
                 <section style={{ display: "grid", gap: 16 }}>
+                  <div className="control-hero">
+                    <div>
+                      <div className="control-hero-label">SELECTED {selected.status === "resolved" ? "RESOLVED" : "ACTIVE"} CASE</div>
+                      <h2>{selected.profileName}</h2>
+                      <p><Icon name="pin" size={16} /> {selected.location || "Location unavailable"}</p>
+                      <span>{selected.id} · {selected.danger} priority · {selected.status.replace("-", " ")} · {tr("Battery", "బ్యాటరీ")}: {selected.batteryPercent === null ? tr("Not reported", "అందుబాటులో లేదు") : `${selected.batteryPercent}%`}</span>
+                    </div>
+                    <div className="control-hero-actions">
+                      {selected.latitude !== null && selected.longitude !== null && (
+                        <a className="button button-small" href={`https://maps.google.com/?q=${selected.latitude},${selected.longitude}`} target="_blank" rel="noreferrer">Open location in map</a>
+                      )}
+                      {selected.userPhone && <a className="button button-small" href={`tel:${selected.userPhone.replace(/[^\d+]/g, "")}`}>Call member</a>}
+                    </div>
+                  </div>
                   <div className="card panel">
                     <div className="section-heading">
                       <div>
@@ -279,7 +318,9 @@ export function ControlRoomPage({
                       </div>
                       <div className="case-stat">
                         <small>Assigned support member</small>
-                        <strong>{selectedResponder?.name ?? "Not assigned"}</strong>
+                        <strong>{selectedResponder?.name ?? (selected.responderId ? "Previous support profile unavailable — reassign" : "Not assigned")}</strong>
+                        {selectedResponder?.phone && <a href={`tel:${selectedResponder.phone}`}>{selectedResponder.phone}</a>}
+                        {selected.responderId && <small>{selected.assignmentAcceptedAt ? `Accepted by ${selected.assignmentAcceptedBy} · ${formatDateTimeLabel(selected.assignmentAcceptedAt)}` : "Awaiting assigned member's acceptance"}</small>}
                       </div>
                     </div>
 
@@ -297,11 +338,21 @@ export function ControlRoomPage({
                       </div>
                     )}
 
+                    <div>
+                      <div className="eyebrow" style={{ marginBottom: 8 }}>CASE PROGRESS</div>
+                      <CaseProgress
+                        item={selected}
+                        onAcknowledge={() => void runCaseAction(rescueApi.acknowledge(selected.id), "Alert acknowledged.")}
+                        onAssign={() => document.getElementById("ctrl-assign")?.focus()}
+                        onStart={() => void runCaseAction(rescueApi.setResponderStatus(selected.id, "Case in progress"), "Case is in progress.")}
+                      />
+                    </div>
+
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
                       <button
                         type="button"
                         className="button button-primary button-small"
-                        disabled={selected.status !== "received"}
+                        disabled={Boolean(acknowledgement) || selected.status === "resolved"}
                         onClick={() =>
                           runCaseAction(
                             rescueApi.acknowledge(selected.id),
@@ -311,6 +362,10 @@ export function ControlRoomPage({
                       >
                         Acknowledge Alert
                       </button>
+                      {selected.responderId && selectedResponder?.operatorUserId === user.id && !selected.assignmentAcceptedAt && selected.status !== "resolved" && (
+                        <button type="button" className="button button-primary button-small" onClick={() => void runCaseAction(rescueApi.acceptAssignment(selected.id), "Assignment accepted.")}>Accept My Assignment</button>
+                      )}
+                      {selectedResponder?.phone && <a className="button button-small" href={`tel:${selectedResponder.phone}`}><Icon name="phone" size={14} />Call Assigned Support</a>}
                       {selected.userPhone && (
                         <a
                           className="button button-rose button-small"
@@ -333,17 +388,17 @@ export function ControlRoomPage({
                       )}
                     </div>
                     <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 12 }}>
-                      Police and emergency-service escalation is unavailable until an approved
-                      official integration is configured.
+                      Statuses are entered by operators; assigning support does not send a notification.
+                      Police and emergency-service integration is unavailable.
                     </p>
 
                     <div className="two-col-grid">
                       <div className="field-group">
-                        <label htmlFor="ctrl-assign">Assign verified responder</label>
+                        <label htmlFor="ctrl-assign">Assign locally approved support member</label>
                         <select
                           id="ctrl-assign"
                           className="field-select"
-                          disabled={selected.status === "resolved"}
+                          disabled={selected.status === "resolved" || !acknowledgement}
                           value={selected.responderId ?? ""}
                           onChange={(event) => {
                             if (event.target.value) {
@@ -354,10 +409,11 @@ export function ControlRoomPage({
                             }
                           }}
                         >
-                          <option value="">Select verified responder…</option>
+                          <option value="">Select support member…</option>
+                          {selected.responderId && !verifiedResponders.some((r) => r.id === selected.responderId) && <option value={selected.responderId}>Previous assignment unavailable — select a support member</option>}
                           {verifiedResponders.map((r) => (
                             <option key={r.id} value={r.id}>
-                              {r.name} · {r.role}
+                              {r.name} · {r.phone}
                             </option>
                           ))}
                         </select>
@@ -381,6 +437,7 @@ export function ControlRoomPage({
                             )
                           }
                         >
+                          {!RESPONDER_STATUSES.includes(selected.responderAction) && <option value={selected.responderAction}>{selected.responderAction}</option>}
                           {RESPONDER_STATUSES.map((st) => (
                             <option key={st} value={st}>
                               {st}
@@ -508,7 +565,9 @@ export function ControlRoomPage({
       {tab === "directory" && (
         <div className="two-col-grid">
           <section className="card panel">
-            <h2 style={{ margin: 0, fontSize: 18 }}>Responder Directory</h2>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Support Team Directory</h2>
+            <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 13 }}>Profiles link to existing operator accounts. Local approval is not official identity verification.</p>
+            {responders.length === 0 && <p style={{ margin: 0, color: "var(--slate-600)" }}>No support members added yet.</p>}
             <div style={{ display: "grid", gap: 10 }}>
               {responders.map((r) => (
                 <article
@@ -527,14 +586,15 @@ export function ControlRoomPage({
                   <div>
                     <strong style={{ color: "var(--plum-950)" }}>{r.name}</strong>
                     <div style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                      {r.role} · {r.station} ({r.officialId})
+                      {r.phone || "Phone not set"} · {r.operatorEmail || "Operator account not linked"}
                     </div>
                   </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   {r.kind !== "control" ? (
                     <span className="status-pill">Official integration unavailable</span>
                   ) : r.verified ? (
                     <span className="verified-badge">
-                      <Icon name="check" size={12} /> Verified
+                      <Icon name="check" size={12} /> Locally approved
                     </span>
                   ) : (
                     <button
@@ -542,9 +602,11 @@ export function ControlRoomPage({
                       className="button button-primary button-small"
                       onClick={() => handleVerifyResponder(r)}
                     >
-                      Verify Responder
+                      Approve locally
                     </button>
                   )}
+                  {r.kind === "control" && <button type="button" className="button button-small" onClick={() => { setEditingResponderId(r.id); setNewResponderName(r.name); setResponderPhone(r.phone || ""); setResponderEmail(r.operatorEmail || ""); document.getElementById("resp-name")?.focus(); }}>Edit</button>}
+                  </div>
                 </article>
               ))}
             </div>
@@ -552,7 +614,8 @@ export function ControlRoomPage({
 
           <section className="card panel">
             <form onSubmit={handleAddResponder} style={{ display: "grid", gap: 12 }}>
-              <h2 style={{ margin: 0, fontSize: 18 }}>Register New Responder</h2>
+              <h2 style={{ margin: 0, fontSize: 18 }}>{editingResponderId ? "Edit Support Member" : "Add Support Member"}</h2>
+              <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 13 }}>The person must already have an operator account to sign in and accept assignments. Use an international phone number.</p>
               <div className="field-group">
                 <label htmlFor="resp-name">Responder full name</label>
                 <input
@@ -566,10 +629,13 @@ export function ControlRoomPage({
                   onChange={(event) => setNewResponderName(event.target.value)}
                 />
               </div>
-              <button type="submit" className="button button-primary">
+              <div className="field-group"><label htmlFor="resp-phone">Support phone number</label><input id="resp-phone" className="field-input" type="tel" required maxLength={16} pattern="\+[1-9][0-9]{7,14}" placeholder="+919876543210" value={responderPhone} onChange={(event) => setResponderPhone(event.target.value)} /></div>
+              <div className="field-group"><label htmlFor="resp-email">Existing operator account email</label><input id="resp-email" className="field-input" type="email" required maxLength={254} placeholder="operator@example.com" value={responderEmail} onChange={(event) => setResponderEmail(event.target.value)} /></div>
+              <button type="submit" className="button button-primary" disabled={savingResponder}>
                 <Icon name="plus" size={16} />
-                Add Responder for Verification
+                {savingResponder ? "Saving…" : editingResponderId ? "Save Changes" : "Add for Local Approval"}
               </button>
+              {editingResponderId && <button type="button" className="button" onClick={() => { setEditingResponderId(null); setNewResponderName(""); setResponderPhone(""); setResponderEmail(""); }}>Cancel editing</button>}
             </form>
           </section>
         </div>
@@ -587,6 +653,7 @@ export function ControlRoomPage({
                 void rescueApi
                   .audit()
                   .then(setAuditEntries)
+                  .catch((error: Error) => onToast(error.message))
                   .finally(() => setLoadingAudit(false));
               }}
             >

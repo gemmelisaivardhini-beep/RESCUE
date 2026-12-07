@@ -55,6 +55,8 @@ export type CheckInStatus = "active" | "safe" | "escalated";
 export type CheckIn = {
   id: string;
   userId: string;
+  userName?: string;
+  userPhone?: string;
   destination: string;
   durationMinutes: number;
   notes: string;
@@ -65,6 +67,12 @@ export type CheckIn = {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  nextCheckAt: string | null;
+  lastCheckAt: string | null;
+  requiresPasscode: boolean;
+  voiceCallsEnabled: boolean;
+  voicePhone: string | null;
+  lastCallStatus: string | null;
 };
 
 export type CaseAction = {
@@ -93,6 +101,8 @@ export type Responder = {
   kind: "control" | "police" | "emergency";
   officialId: string;
   phone?: string;
+  operatorUserId?: string;
+  operatorEmail?: string;
 };
 
 export type TrustedContactSnapshot = {
@@ -125,6 +135,8 @@ export type RescueCase = {
   recordingConsent: boolean;
   evidenceConsent: boolean;
   responderId?: string;
+  assignmentAcceptedAt?: string | null;
+  assignmentAcceptedBy?: string | null;
   responderAction: string;
   policeConfirmed: boolean;
   officialActionConfirmed: boolean;
