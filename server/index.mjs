@@ -249,6 +249,7 @@ export function createDatabase(path) {
   ensureColumn(db, "cases", "assignment_accepted_at", "TEXT");
   ensureColumn(db, "cases", "assignment_accepted_by", "TEXT");
   ensureColumn(db, "responders", "phone", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "responders", "contact_email", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "responders", "operator_user_id", "TEXT");
 
   ensureColumn(db, "case_messages", "sender_role", "TEXT NOT NULL DEFAULT 'operator'");
@@ -384,6 +385,14 @@ function serializeCase(db, row) {
     SELECT id, from_label AS "from", sender_role AS senderRole, text, at FROM case_messages
     WHERE case_id = ? ORDER BY at ASC, rowid ASC
   `).all(row.id);
+  const assignedAccount = row.responder_id
+    ? db.prepare(`SELECT 1 FROM responders JOIN users ON users.id = responders.operator_user_id
+        WHERE responders.id = ? AND users.role = 'operator'`).get(row.responder_id)
+    : null;
+  const assignedResponder = row.responder_id
+    ? db.prepare(`SELECT id, name, role, station, region, availability, verified, kind, official_id, phone, contact_email
+        FROM responders WHERE id = ?`).get(row.responder_id)
+    : null;
   return {
     id: row.id,
     userId: row.user_id || undefined,
@@ -406,6 +415,8 @@ function serializeCase(db, row) {
     recordingConsent: Boolean(row.recording_consent),
     evidenceConsent: Boolean(row.evidence_consent),
     responderId: row.responder_id || undefined,
+    assignedResponder: assignedResponder ? serializeResponder(assignedResponder) : null,
+    assignmentHasOperatorAccount: Boolean(assignedAccount),
     assignmentAcceptedAt: row.assignment_accepted_at || null,
     assignmentAcceptedBy: row.assignment_accepted_by || null,
     responderAction: row.responder_action,
@@ -428,6 +439,7 @@ function serializeResponder(row) {
     kind: row.kind,
     officialId: row.official_id,
     phone: row.phone || "",
+    contactEmail: row.contact_email || "",
     operatorUserId: row.operator_user_id || undefined,
     operatorEmail: row.operator_email || undefined,
   };
@@ -1277,15 +1289,26 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     return account;
   }
   function supportPhone(value) {
-    const phone = requireString(value, "phone", 16);
-    if (!/^\+[1-9]\d{7,14}$/.test(phone)) fail(400, "Enter the support phone in international format, such as +919876543210.");
+    let phone = requireString(value, "phone", 30).replace(/[\s()-]/g, "");
+    if (/^[6-9]\d{9}$/.test(phone)) phone = `+91${phone}`;
+    if (!/^\+[1-9]\d{7,14}$/.test(phone)) fail(400, "Enter a 10-digit Indian mobile number or an international number starting with + and its country code.");
     return phone;
+  }
+  function supportContactEmail(value) {
+    try { return normalizeEmail(value); } catch { fail(400, "Enter a valid support contact email address."); }
   }
   function publishSupportChange(responderId) {
     publishWorkspace(null, "responder-directory-updated");
     const owners = db.prepare("SELECT DISTINCT user_id FROM cases WHERE responder_id = ? AND status != 'resolved' AND user_id IS NOT NULL").all(responderId);
     for (const owner of owners) publishWorkspace(owner.user_id, "assigned-support-updated", false);
   }
+
+  app.get("/api/operators", requireOperator, (_req, res) => {
+    const accounts = db.prepare(`SELECT users.id, users.name, users.email,
+      (SELECT responders.id FROM responders WHERE responders.operator_user_id = users.id LIMIT 1) AS linkedResponderId
+      FROM users WHERE users.role = 'operator' ORDER BY users.name COLLATE NOCASE, users.email COLLATE NOCASE`).all();
+    res.json(accounts);
+  });
 
   app.get("/api/responders", (req, res) => {
     const rows = req.user.role === "operator"
@@ -1301,13 +1324,15 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     const body = requireRecord(req.body);
     const name = requireString(body.name, "name", 100);
     const phone = supportPhone(body.phone);
-    const account = findOperator(body.operatorEmail);
+    const contactEmail = body.contactEmail === undefined ? "" : supportContactEmail(body.contactEmail);
+    const account = body.operatorEmail ? findOperator(body.operatorEmail) : null;
+    if (!contactEmail && !account) fail(400, "Enter a contact email or link an existing operator account.");
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     db.prepare(`
-      INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at, phone, operator_user_id)
-      VALUES (?, ?, 'RESCUE Safety Officer', 'RESCUE Control Room', 'Central', 'Pending review', 'control', 'Pending', 0, ?, ?, ?)
-    `).run(id, name, createdAt, phone, account.id);
+      INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at, phone, contact_email, operator_user_id)
+      VALUES (?, ?, 'RESCUE Safety Officer', 'RESCUE Control Room', 'Central', 'Pending review', 'control', 'Pending', 0, ?, ?, ?, ?)
+    `).run(id, name, createdAt, phone, contactEmail, account?.id || null);
     recordAudit(db, null, req.user.name, `Responder profile created for review: ${name}`, req.user.id);
     publishSupportChange(id);
     res.status(201).json(serializeResponder(supportRow(id)));
@@ -1320,16 +1345,20 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     const body = requireRecord(req.body);
     const name = body.name === undefined ? responder.name : requireString(body.name, "name", 100);
     const phone = body.phone === undefined ? responder.phone : supportPhone(body.phone);
-    const account = body.operatorEmail === undefined ? null : findOperator(body.operatorEmail, responder.id);
-    const nextOperator = account?.id || responder.operator_user_id;
+    const contactEmail = body.contactEmail === undefined ? responder.contact_email : supportContactEmail(body.contactEmail);
+    let nextOperator = responder.operator_user_id;
+    if (body.operatorEmail !== undefined) {
+      nextOperator = body.operatorEmail ? findOperator(body.operatorEmail, responder.id).id : null;
+    }
+    if (!contactEmail && !nextOperator) fail(400, "Enter a contact email or link an existing operator account.");
     if (nextOperator !== responder.operator_user_id && db.prepare("SELECT 1 FROM cases WHERE responder_id = ? AND status != 'resolved' LIMIT 1").get(responder.id)) {
       fail(409, "Reassign the active cases before changing this person's linked account.");
     }
     const accountChanged = nextOperator !== responder.operator_user_id;
-    db.prepare(`UPDATE responders SET name = ?, phone = ?, operator_user_id = ?,
+    db.prepare(`UPDATE responders SET name = ?, phone = ?, contact_email = ?, operator_user_id = ?,
       verified = CASE WHEN ? THEN 0 ELSE verified END,
       availability = CASE WHEN ? THEN 'Pending review' ELSE availability END WHERE id = ?`)
-      .run(name, phone, nextOperator, Number(accountChanged), Number(accountChanged), responder.id);
+      .run(name, phone, contactEmail, nextOperator, Number(accountChanged), Number(accountChanged), responder.id);
     recordAudit(db, null, req.user.name, `Support member profile updated: ${name}`, req.user.id);
     publishSupportChange(responder.id);
     res.json(serializeResponder(supportRow(responder.id)));
@@ -1343,8 +1372,8 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
       fail(503, "Official emergency-service verification is not configured in this demo.");
     }
     if (responder.verified) fail(409, "Responder profile is already verified.");
-    if (!responder.phone || !responder.operator_user_id || !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id)) {
-      fail(409, "Add a phone number and link an operator account before local approval.");
+    if (!responder.phone || (!responder.contact_email && !responder.operator_user_id) || (responder.operator_user_id && !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id))) {
+      fail(409, "Add a phone number and contact email, or link an active operator account, before local approval.");
     }
     const officialId = responder.official_id === "Pending" ? "Locally approved" : responder.official_id;
     const availability = responder.availability === "Pending review" ? "Available" : responder.availability;
@@ -1392,8 +1421,8 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     if (responder.kind !== "control") {
       fail(503, "Official emergency-service contact is not configured; no official service was contacted.");
     }
-    if (!responder.phone || !responder.operator_user_id || !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id)) {
-      fail(409, "Support member must have a phone number and an active operator account.");
+    if (!responder.phone || (!responder.contact_email && !responder.operator_user_id) || (responder.operator_user_id && !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id))) {
+      fail(409, "Support member needs a phone and contact email or an active operator account.");
     }
     if (row.responder_id === responder.id) fail(409, "This support member is already assigned.");
     const now = new Date().toISOString();

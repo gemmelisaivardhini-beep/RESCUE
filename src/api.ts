@@ -3,6 +3,7 @@ import type {
   AuthUser,
   CheckIn,
   DangerLevel,
+  OperatorAccount,
   RescueCase,
   ResourcesPayload,
   Responder,
@@ -178,10 +179,12 @@ export const rescueApi = {
 
   responders: () => request<Responder[]>("/api/responders"),
 
-  addResponder: (body: { name: string; phone: string; operatorEmail: string }) =>
+  operators: () => request<OperatorAccount[]>("/api/operators"),
+
+  addResponder: (body: { name: string; phone: string; contactEmail: string; operatorEmail?: string | null }) =>
     request<Responder>("/api/responders", json("POST", body)),
 
-  updateResponder: (id: string, body: { name: string; phone: string; operatorEmail: string }) =>
+  updateResponder: (id: string, body: { name: string; phone: string; contactEmail: string; operatorEmail?: string | null }) =>
     request<Responder>(`/api/responders/${encodeURIComponent(id)}`, json("PATCH", body)),
 
   verifyResponder: (responderId: string) =>

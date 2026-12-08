@@ -464,7 +464,7 @@ export default function App() {
   const user = authState.user;
   const activeCheckInCount = checkIns.filter((c) => c.status === "active").length;
   const openCasesCount = cases.filter((c) => c.status !== "resolved").length;
-  const activeResponder = responders.find((r) => r.id === activeMemberCase?.responderId);
+  const activeResponder = activeMemberCase?.assignedResponder ?? responders.find((r) => r.id === activeMemberCase?.responderId);
   const visibleResponder = activeResponder?.kind === "control" ? activeResponder : undefined;
   const dueJourney = checkIns.find((item) => item.userId === user.id && item.status === "active" && item.nextCheckAt && Date.parse(item.nextCheckAt) <= clockNow);
 

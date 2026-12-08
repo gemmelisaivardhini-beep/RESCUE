@@ -452,7 +452,7 @@ export function DashboardPage({
             <div className="eyebrow" style={{ marginBottom: 8 }}>
               RESPONSE TRACKER
             </div>
-            <CaseProgress item={activeCase} />
+            <CaseProgress item={activeCase} responder={activeResponder} />
             <p style={{ margin: "8px 0 0", color: "var(--slate-600)", fontSize: 12 }}>
               Police or emergency services are not contacted by this demo. Audio calls and
               recording or evidence capture are not available here.
@@ -482,13 +482,15 @@ export function DashboardPage({
                     <span>
                       {activeResponder.role} · {activeResponder.officialId}
                     </span>
+                    {activeResponder.phone && <span>{tr("Phone", "ఫోన్")}: <a href={`tel:${responderTel}`}>{activeResponder.phone}</a></span>}
+                    {activeResponder.contactEmail && <span>{tr("Email", "ఇమెయిల్")}: <a href={`mailto:${activeResponder.contactEmail}`}>{activeResponder.contactEmail}</a></span>}
                     <span>
                       {activeResponder.station} · Status:{" "}
                       <strong>
                         {activeCase.responderAction}
                       </strong>
                     </span>
-                    <span>{activeCase.assignmentAcceptedAt ? `Assignment accepted by ${activeCase.assignmentAcceptedBy}` : "Waiting for the assigned support member to accept"}</span>
+                    <span>{activeCase.assignmentAcceptedAt ? `Assignment accepted by ${activeCase.assignmentAcceptedBy}` : activeCase.assignmentHasOperatorAccount === false ? "Contact only — no Control Room login linked" : "Waiting for the assigned support member to accept"}</span>
                   </div>
                   {responderTel ? (
                     <a className="button button-rose button-small" href={`tel:${responderTel}`}>
@@ -502,10 +504,9 @@ export function DashboardPage({
               ) : (
                 <div className="responder-card">
                   <div className="responder-info">
-                    <strong>Waiting for Control Team</strong>
+                    <strong>{activeCase.responderId ? "Assigned support details are unavailable" : "Waiting for Control Team"}</strong>
                     <span>
-                      The case is visible in the local Control Room. A Control Team operator can
-                      review it and assign support.
+                      {activeCase.responderId ? "Ask the Control Room to check the assigned support profile." : "The case is visible in the local Control Room. A Control Team operator can review it and assign support."}
                     </span>
                   </div>
                   <a className="button button-small" href="tel:18007997233">

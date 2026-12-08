@@ -101,8 +101,16 @@ export type Responder = {
   kind: "control" | "police" | "emergency";
   officialId: string;
   phone?: string;
+  contactEmail?: string;
   operatorUserId?: string;
   operatorEmail?: string;
+};
+
+export type OperatorAccount = {
+  id: string;
+  name: string;
+  email: string;
+  linkedResponderId: string | null;
 };
 
 export type TrustedContactSnapshot = {
@@ -135,6 +143,8 @@ export type RescueCase = {
   recordingConsent: boolean;
   evidenceConsent: boolean;
   responderId?: string;
+  assignedResponder?: Responder | null;
+  assignmentHasOperatorAccount?: boolean;
   assignmentAcceptedAt?: string | null;
   assignmentAcceptedBy?: string | null;
   responderAction: string;

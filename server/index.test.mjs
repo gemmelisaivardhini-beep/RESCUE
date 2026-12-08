@@ -646,12 +646,20 @@ test("linked support members can accept their own assignment and members see onl
   const memberCookie = reg.response.headers.get("set-cookie").split(";")[0];
   const other = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Other", email: "other@example.test", password: testPassword } });
   const otherCookie = other.response.headers.get("set-cookie").split(";")[0];
+  assert.equal((await jsonRequest(base, "/api/operators", { cookie: memberCookie })).response.status, 403);
+  const operatorList = await jsonRequest(base, "/api/operators");
+  assert.equal(operatorList.response.status, 200);
+  assert.ok(operatorList.data.some((account) => account.email === "support@example.test" && account.linkedResponderId === null));
+  assert.ok(operatorList.data.every((account) => account.email !== "member@example.test"));
   const invalid = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "123", operatorEmail: "support@example.test" } });
   assert.equal(invalid.response.status, 400);
-  const support = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "+15550002222", operatorEmail: "support@example.test" } });
+  const nonexistent = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "9876543210", operatorEmail: "operator@example.com" } });
+  assert.equal(nonexistent.response.status, 400);
+  const support = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "9876543210", operatorEmail: "support@example.test" } });
   assert.equal(support.response.status, 201);
   assert.equal(support.data.operatorUserId, supportUser.id);
-  assert.equal(support.data.phone, "+15550002222");
+  assert.equal(support.data.phone, "+919876543210");
+  assert.equal((await jsonRequest(base, "/api/operators")).data.find((account) => account.email === "support@example.test").linkedResponderId, support.data.id);
   assert.deepEqual((await jsonRequest(base, "/api/responders", { cookie: memberCookie })).data, []);
   await jsonRequest(base, `/api/responders/${support.data.id}/verify`, { method: "POST", body: {} });
   const created = await jsonRequest(base, "/api/cases", { method: "POST", cookie: memberCookie, body: {} });
@@ -660,7 +668,7 @@ test("linked support members can accept their own assignment and members see onl
   assert.equal(assigned.data.assignmentAcceptedAt, null);
   const memberRoster = await jsonRequest(base, "/api/responders", { cookie: memberCookie });
   assert.equal(memberRoster.data.length, 1);
-  assert.equal(memberRoster.data[0].phone, "+15550002222");
+  assert.equal(memberRoster.data[0].phone, "+919876543210");
   assert.equal(memberRoster.data[0].operatorEmail, undefined);
   assert.deepEqual((await jsonRequest(base, "/api/responders", { cookie: otherCookie })).data, []);
   assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", body: {} })).response.status, 403);
@@ -681,6 +689,48 @@ test("linked support members can accept their own assignment and members see onl
   assert.equal(reassigned.data.assignmentAcceptedAt, null);
   assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", cookie: supportCookie, body: {} })).response.status, 403);
   assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", body: {} })).response.status, 200);
+});
+
+test("general email contacts can be approved and assigned without granting operator access", async (t) => {
+  const base = await startTestServer(t);
+  const { db } = testContexts.get(base);
+  const invalid = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "9876543210", contactEmail: "not-an-email" } });
+  assert.equal(invalid.response.status, 400);
+  const support = await jsonRequest(base, "/api/responders", { method: "POST", body: { name: "Support", phone: "9876543210", contactEmail: "support@gmail.com" } });
+  assert.equal(support.response.status, 201);
+  assert.equal(support.data.contactEmail, "support@gmail.com");
+  assert.equal(support.data.phone, "+919876543210");
+  assert.equal(support.data.operatorUserId, undefined);
+  assert.equal(support.data.verified, false);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM users WHERE email = ?").get("support@gmail.com").count, 0);
+  assert.ok(!(await jsonRequest(base, "/api/operators")).data.some((account) => account.email === "support@gmail.com"));
+  const approved = await jsonRequest(base, `/api/responders/${support.data.id}/verify`, { method: "POST", body: {} });
+  assert.equal(approved.data.verified, true);
+
+  const member = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Member", email: "member@example.test", password: testPassword } });
+  const memberCookie = member.response.headers.get("set-cookie").split(";")[0];
+  assert.equal((await jsonRequest(base, "/api/operators", { cookie: memberCookie })).response.status, 403);
+  const created = await jsonRequest(base, "/api/cases", { method: "POST", cookie: memberCookie, body: {} });
+  await jsonRequest(base, `/api/cases/${created.data.id}/acknowledge`, { method: "POST", body: {} });
+  const assigned = await jsonRequest(base, `/api/cases/${created.data.id}/assign`, { method: "POST", body: { responderId: support.data.id } });
+  assert.equal(assigned.response.status, 200);
+  assert.equal(assigned.data.assignmentHasOperatorAccount, false);
+  assert.equal(assigned.data.assignmentAcceptedAt, null);
+  assert.equal(assigned.data.assignedResponder.name, "Support");
+  assert.equal(assigned.data.assignedResponder.phone, "+919876543210");
+  assert.equal(assigned.data.assignedResponder.contactEmail, "support@gmail.com");
+  assert.equal(assigned.data.assignedResponder.operatorUserId, undefined);
+  const loadedCase = (await jsonRequest(base, "/api/cases", { cookie: memberCookie })).data[0];
+  assert.equal(loadedCase.assignedResponder.id, support.data.id);
+  assert.equal(loadedCase.assignedResponder.phone, "+919876543210");
+  const roster = await jsonRequest(base, "/api/responders", { cookie: memberCookie });
+  assert.equal(roster.data.length, 1);
+  assert.equal(roster.data[0].contactEmail, "support@gmail.com");
+  assert.equal(roster.data[0].phone, "+919876543210");
+  assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", body: {} })).response.status, 403);
+  const edited = await jsonRequest(base, `/api/responders/${support.data.id}`, { method: "PATCH", body: { phone: "98765 43211" } });
+  assert.equal(edited.data.phone, "+919876543211");
+  assert.equal((await jsonRequest(base, "/api/cases", { cookie: memberCookie })).data[0].assignedResponder.phone, "+919876543211");
 });
 
 test("journey passcodes verify privately and a missed check creates a local alert", async (t) => {
