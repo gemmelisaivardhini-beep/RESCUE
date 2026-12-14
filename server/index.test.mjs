@@ -33,7 +33,7 @@ async function startTestServer(t, { authenticate = true, role = "operator", name
     const login = await fetch(`${base}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: testEmail, password: testPassword }),
+      body: JSON.stringify({ email: testEmail, password: testPassword, requiredRole: role }),
     });
     assert.equal(login.status, 200);
     context.cookie = login.headers.get("set-cookie").split(";")[0];
@@ -77,7 +77,8 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
   const password = "Google-test-password!";
   const base = await startTestServer(t, { authenticate: false });
   const { db } = testContexts.get(base);
-  const created = await createUser(db, email, password, { name: "Maya Google", role: "member" });
+  await createUser(db, "google-operator@example.test", password, { name: "Google Operator", role: "operator" });
+  const existingMember = await createUser(db, "existing@example.test", password, { name: "Existing Member", role: "member" });
 
   const providers = await jsonRequest(base, "/api/auth/providers", { authenticated: false });
   assert.deepEqual(providers.data, { googleEnabled: true });
@@ -109,7 +110,7 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
       email_verified: true,
     })).toString("base64url");
     const signingInput = `${header}.${payload}`;
-    const idToken = `${signingInput}.${sign("RSA-SHA256", Buffer.from(signingInput), privateKey).toString("base64url")}`;
+    let idToken = `${signingInput}.${sign("RSA-SHA256", Buffer.from(signingInput), privateKey).toString("base64url")}`;
     globalThis.fetch = async (input, init) => {
       const url = String(input);
       if (url === "https://oauth2.googleapis.com/token") {
@@ -137,11 +138,80 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
     const sessionResponse = await originalFetch(`${base}/api/auth/session`, {
       headers: { cookie: sessionCookie },
     });
-    assert.deepEqual(await sessionResponse.json(), {
-      authenticated: true,
-      email,
-      user: created,
+    const newSession = await sessionResponse.json();
+    assert.equal(newSession.authenticated, true);
+    assert.equal(newSession.email, email);
+    assert.equal(newSession.user.role, "member");
+    assert.equal(db.prepare("SELECT user_id FROM google_identities WHERE subject = ?").get("google-subject-123").user_id, newSession.user.id);
+
+    const signIdentity = (nonce, identityEmail, subject) => {
+      const identityPayload = Buffer.from(JSON.stringify({
+        iss: "https://accounts.google.com", aud: process.env.GOOGLE_CLIENT_ID,
+        exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000),
+        nonce, sub: subject, email: identityEmail, email_verified: true,
+      })).toString("base64url");
+      const identityInput = `${header}.${identityPayload}`;
+      return `${identityInput}.${sign("RSA-SHA256", Buffer.from(identityInput), privateKey).toString("base64url")}`;
+    };
+    const existingStart = await originalFetch(`${base}/api/auth/google`, { redirect: "manual" });
+    const existingAuth = new URL(existingStart.headers.get("location"));
+    idToken = signIdentity(existingAuth.searchParams.get("nonce"), "existing@example.test", "existing-google-subject");
+    const existingCallback = await originalFetch(`${base}/api/auth/google/callback?code=existing-code&state=${existingAuth.searchParams.get("state")}`, {
+      headers: { cookie: existingStart.headers.get("set-cookie").split(";")[0] }, redirect: "manual",
     });
+    assert.equal(new URL(existingCallback.headers.get("location")).searchParams.get("authError"), "google_link_required");
+    assert.equal(existingCallback.headers.getSetCookie().some((cookie) => cookie.startsWith("rescue_session=")), false);
+
+    const memberLogin = await originalFetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "existing@example.test", password, requiredRole: "member" }) });
+    const memberCookie = memberLogin.headers.get("set-cookie").split(";")[0];
+    const linkStart = await originalFetch(`${base}/api/auth/google/link`, { headers: { cookie: memberCookie }, redirect: "manual" });
+    assert.equal(linkStart.status, 302);
+    const linkAuth = new URL(linkStart.headers.get("location"));
+    idToken = signIdentity(linkAuth.searchParams.get("nonce"), "existing@example.test", "existing-google-subject");
+    const linkCallback = await originalFetch(`${base}/api/auth/google/callback?code=link-code&state=${linkAuth.searchParams.get("state")}`, {
+      headers: { cookie: linkStart.headers.get("set-cookie").split(";")[0] }, redirect: "manual",
+    });
+    assert.equal(new URL(linkCallback.headers.get("location")).searchParams.get("authNotice"), "google_linked");
+    assert.equal(db.prepare("SELECT user_id FROM google_identities WHERE subject = ?").get("existing-google-subject").user_id, existingMember.id);
+
+    const linkedStart = await originalFetch(`${base}/api/auth/google`, { redirect: "manual" });
+    const linkedAuth = new URL(linkedStart.headers.get("location"));
+    idToken = signIdentity(linkedAuth.searchParams.get("nonce"), "existing@example.test", "existing-google-subject");
+    const linkedCallback = await originalFetch(`${base}/api/auth/google/callback?code=linked-code&state=${linkedAuth.searchParams.get("state")}`, {
+      headers: { cookie: linkedStart.headers.get("set-cookie").split(";")[0] }, redirect: "manual",
+    });
+    const linkedCookie = linkedCallback.headers.getSetCookie().find((cookie) => cookie.startsWith("rescue_session=")).split(";")[0];
+    const linkedSession = await originalFetch(`${base}/api/auth/session`, { headers: { cookie: linkedCookie } });
+    assert.equal((await linkedSession.json()).user.id, existingMember.id);
+
+    const revokedStart = await originalFetch(`${base}/api/auth/google/link`, { headers: { cookie: memberCookie }, redirect: "manual" });
+    const revokedAuth = new URL(revokedStart.headers.get("location"));
+    await originalFetch(`${base}/api/auth/logout`, { method: "POST", headers: { cookie: memberCookie } });
+    idToken = signIdentity(revokedAuth.searchParams.get("nonce"), "existing@example.test", "existing-google-subject");
+    const revokedCallback = await originalFetch(`${base}/api/auth/google/callback?code=revoked-code&state=${revokedAuth.searchParams.get("state")}`, {
+      headers: { cookie: revokedStart.headers.get("set-cookie").split(";")[0] }, redirect: "manual",
+    });
+    assert.equal(new URL(revokedCallback.headers.get("location")).searchParams.get("authError"), "google_link_expired");
+    assert.equal(revokedCallback.headers.getSetCookie().some((cookie) => cookie.startsWith("rescue_session=")), false);
+
+    const operatorStart = await originalFetch(`${base}/api/auth/google`, { redirect: "manual" });
+    const operatorAuthorization = new URL(operatorStart.headers.get("location"));
+    const operatorStateCookie = operatorStart.headers.get("set-cookie").split(";")[0];
+    const operatorPayload = Buffer.from(JSON.stringify({
+      iss: "https://accounts.google.com", aud: process.env.GOOGLE_CLIENT_ID,
+      exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000),
+      nonce: operatorAuthorization.searchParams.get("nonce"), sub: "operator-subject",
+      email: "google-operator@example.test", email_verified: true,
+    })).toString("base64url");
+    const operatorInput = `${header}.${operatorPayload}`;
+    idToken = `${operatorInput}.${sign("RSA-SHA256", Buffer.from(operatorInput), privateKey).toString("base64url")}`;
+    const operatorCallback = await originalFetch(
+      `${base}/api/auth/google/callback?code=operator-code&state=${operatorAuthorization.searchParams.get("state")}`,
+      { headers: { cookie: operatorStateCookie }, redirect: "manual" },
+    );
+    assert.equal(operatorCallback.status, 302);
+    assert.equal(new URL(operatorCallback.headers.get("location")).searchParams.get("authError"), "google_member_only");
+    assert.equal(operatorCallback.headers.getSetCookie().some((cookie) => cookie.startsWith("rescue_session=")), false);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -214,6 +284,15 @@ test("Control Room sign-in accepts provisioned operators", async (t) => {
   assert.equal(result.response.status, 200);
   assert.equal(result.data.user.role, "operator");
   assert.match(result.response.headers.get("set-cookie"), /HttpOnly/);
+  for (const role of ["member", undefined]) {
+    const userLogin = await jsonRequest(base, "/api/auth/login", {
+      method: "POST", authenticated: false,
+      body: { email: testEmail, password: testPassword, ...(role ? { requiredRole: role } : {}) },
+    });
+    assert.equal(userLogin.response.status, 403);
+    assert.equal(userLogin.response.headers.get("set-cookie"), null);
+    assert.match(userLogin.data.error, /Control Room sign-in/);
+  }
 });
 
 test("the requested local operator identifier works only when provisioned as an operator", async (t) => {
@@ -291,6 +370,28 @@ test("live events reach the case owner and operators but not another member", as
     assert.equal(otherEvent, "none");
   } finally {
     owner.abort.abort(); other.abort.abort(); operator.abort.abort();
+  }
+});
+
+test("profile and trusted-contact updates reach the same user's other session", async (t) => {
+  const base = await startTestServer(t, { role: "member" });
+  const secondLogin = await jsonRequest(base, "/api/auth/login", { method: "POST", authenticated: false, body: { email: testEmail, password: testPassword } });
+  const cookie = secondLogin.response.headers.get("set-cookie").split(";")[0];
+  const controller = new AbortController();
+  const stream = await fetch(`${base}/api/events`, { headers: { cookie }, signal: controller.signal });
+  const reader = stream.body.getReader();
+  await reader.read();
+  try {
+    const profile = await jsonRequest(base, "/api/profile", { method: "PUT", body: { name: "Updated Member" } });
+    assert.equal(profile.response.status, 200);
+    assert.match(new TextDecoder().decode((await reader.read()).value), /profile-updated/);
+    assert.equal((await jsonRequest(base, "/api/profile")).data.name, "Updated Member");
+    const contact = await jsonRequest(base, "/api/contacts", { method: "POST", body: { name: "Contact", phone: "9876543210", relationship: "Friend" } });
+    assert.equal(contact.response.status, 201);
+    assert.match(new TextDecoder().decode((await reader.read()).value), /trusted-circle-updated/);
+    assert.equal((await jsonRequest(base, "/api/contacts")).data[0].name, "Contact");
+  } finally {
+    controller.abort();
   }
 });
 
@@ -633,6 +734,12 @@ test("operator progress requires acknowledgement before assigning support and ke
   assert.equal(started.data.status, "in-progress");
   assert.equal(started.data.policeConfirmed, false);
   assert.ok(started.data.actions.some((entry) => entry.label === "Control Team acknowledged the alert"));
+  const resolved = await jsonRequest(base, `/api/cases/${id}/responder-status`, { method: "PATCH", body: { status: "Case resolved" } });
+  assert.equal(resolved.data.status, "resolved");
+  assert.ok(resolved.data.actions.some((entry) => entry.label === "Responder status updated: Case resolved"));
+  assert.equal((await jsonRequest(base, `/api/cases/${id}/assign`, { method: "POST", body: { responderId: support.data.id } })).response.status, 409);
+  assert.equal((await jsonRequest(base, `/api/cases/${id}/responder-status`, { method: "PATCH", body: { status: "En route" } })).response.status, 409);
+  assert.equal((await jsonRequest(base, `/api/cases/${id}/messages`, { method: "POST", body: { text: "Follow-up" } })).response.status, 409);
 });
 
 test("linked support members can accept their own assignment and members see only assigned contact details", async (t) => {
@@ -640,7 +747,7 @@ test("linked support members can accept their own assignment and members see onl
   const { db } = testContexts.get(base);
   assert.deepEqual((await jsonRequest(base, "/api/responders")).data, []);
   const supportUser = await createUser(db, "support@example.test", testPassword, { name: "Support Operator", role: "operator" });
-  const supportLogin = await jsonRequest(base, "/api/auth/login", { method: "POST", authenticated: false, body: { email: "support@example.test", password: testPassword } });
+  const supportLogin = await jsonRequest(base, "/api/auth/login", { method: "POST", authenticated: false, body: { email: "support@example.test", password: testPassword, requiredRole: "operator" } });
   const supportCookie = supportLogin.response.headers.get("set-cookie").split(";")[0];
   const reg = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Member", email: "member@example.test", password: testPassword } });
   const memberCookie = reg.response.headers.get("set-cookie").split(";")[0];
@@ -689,6 +796,31 @@ test("linked support members can accept their own assignment and members see onl
   assert.equal(reassigned.data.assignmentAcceptedAt, null);
   assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", cookie: supportCookie, body: {} })).response.status, 403);
   assert.equal((await jsonRequest(base, `/api/cases/${created.data.id}/accept-assignment`, { method: "POST", body: {} })).response.status, 200);
+});
+
+test("unread alerts are tracked independently for each operator", async (t) => {
+  const base = await startTestServer(t);
+  const { db } = testContexts.get(base);
+  await createUser(db, "second-operator@example.test", testPassword, { name: "Second Operator", role: "operator" });
+  const secondLogin = await jsonRequest(base, "/api/auth/login", { method: "POST", authenticated: false, body: { email: "second-operator@example.test", password: testPassword, requiredRole: "operator" } });
+  const secondCookie = secondLogin.response.headers.get("set-cookie").split(";")[0];
+  const member = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Member", email: "unread-member@example.test", password: testPassword } });
+  const memberCookie = member.response.headers.get("set-cookie").split(";")[0];
+  const created = await jsonRequest(base, "/api/cases", { method: "POST", cookie: memberCookie, body: {} });
+  assert.equal(created.response.status, 201);
+  const caseId = created.data.id;
+  assert.equal((await jsonRequest(base, "/api/cases")).data[0].isUnread, true);
+  assert.equal((await jsonRequest(base, "/api/cases", { cookie: secondCookie })).data[0].isUnread, true);
+  assert.equal((await jsonRequest(base, "/api/cases", { cookie: memberCookie })).data[0].isUnread, undefined);
+  assert.equal((await jsonRequest(base, `/api/cases/${caseId}/read`, { method: "POST", cookie: memberCookie, body: {} })).response.status, 403);
+  assert.equal((await jsonRequest(base, `/api/cases/${caseId}/read`, { method: "POST", body: {} })).response.status, 200);
+  assert.equal((await jsonRequest(base, "/api/cases")).data[0].isUnread, false);
+  assert.equal((await jsonRequest(base, "/api/cases", { cookie: secondCookie })).data[0].isUnread, true);
+  assert.equal((await jsonRequest(base, `/api/cases/${caseId}/read`, { method: "POST", body: {} })).response.status, 200);
+  const second = await jsonRequest(base, "/api/cases", { method: "POST", cookie: memberCookie, body: {} });
+  const operatorCases = (await jsonRequest(base, "/api/cases")).data;
+  assert.equal(operatorCases.find((item) => item.id === second.data.id).isUnread, true);
+  assert.equal(operatorCases.find((item) => item.id === caseId).isUnread, false);
 });
 
 test("general email contacts can be approved and assigned without granting operator access", async (t) => {
@@ -851,10 +983,13 @@ test("disabled voice cannot be opted into and provider errors do not create dupl
 
 test("blocks police assignment and confirmation without an official integration", async (t) => {
   const base = await startTestServer(t, { authenticate: true, role: "operator" });
+  const member = await jsonRequest(base, "/api/auth/register", { method: "POST", authenticated: false, body: { name: "Member", email: "police-case@example.test", password: testPassword } });
+  const memberCookie = member.response.headers.get("set-cookie").split(";")[0];
   testContexts.get(base).db.prepare(`INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at)
     VALUES ('police-test', 'Test officer', 'Police', 'Test', 'Test', 'Test', 'police', 'Test', 0, ?)`).run(new Date().toISOString());
   const created = await jsonRequest(base, "/api/cases", {
     method: "POST",
+    cookie: memberCookie,
     body: {
       danger: "Elevated",
       silent: true,
@@ -905,7 +1040,7 @@ test("blocks police assignment and confirmation without an official integration"
 });
 
 test("rejects malformed or out-of-range case data", async (t) => {
-  const base = await startTestServer(t);
+  const base = await startTestServer(t, { role: "member" });
   const { response, data } = await jsonRequest(base, "/api/cases", {
     method: "POST",
     body: {
@@ -920,6 +1055,20 @@ test("rejects malformed or out-of-range case data", async (t) => {
   });
   assert.equal(response.status, 400);
   assert.ok(data.error);
+});
+
+test("personal safety actions require a member account while operators retain monitoring access", async (t) => {
+  const base = await startTestServer(t);
+  assert.equal((await jsonRequest(base, "/api/contacts")).response.status, 403);
+  assert.equal((await jsonRequest(base, "/api/contacts", { method: "POST", body: { name: "Contact", phone: "9876543210", relationship: "Friend" } })).response.status, 403);
+  assert.equal((await jsonRequest(base, "/api/check-ins", { method: "POST", body: { destination: "Home", durationMinutes: 10 } })).response.status, 403);
+  for (const action of ["verify", "extend", "complete", "escalate"]) {
+    assert.equal((await jsonRequest(base, `/api/check-ins/test/${action}`, { method: "POST", body: {} })).response.status, 403);
+  }
+  assert.equal((await jsonRequest(base, "/api/cases", { method: "POST", body: {} })).response.status, 403);
+  assert.equal((await jsonRequest(base, "/api/cases/test/telemetry", { method: "PATCH", body: {} })).response.status, 403);
+  assert.equal((await jsonRequest(base, "/api/cases")).response.status, 200);
+  assert.equal((await jsonRequest(base, "/api/check-ins")).response.status, 200);
 });
 
 test("migrates legacy SQLite tables safely without dropping existing records", () => {

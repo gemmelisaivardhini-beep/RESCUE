@@ -21,6 +21,7 @@ import type {
   UserProfile,
 } from "./types";
 import { readDeviceTelemetry, type DeviceTelemetry } from "./utils/telemetry";
+import { consumeLandingView } from "./utils/landingIntent";
 
 type View =
   | "dashboard"
@@ -60,6 +61,10 @@ export default function App() {
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [checkIns, setCheckIns] = useState<CheckIn[]>([]);
   const [cases, setCases] = useState<RescueCase[]>([]);
+  const [casesSyncState, setCasesSyncState] = useState<"loading" | "current" | "error">("loading");
+  const [journeysSyncState, setJourneysSyncState] = useState<"loading" | "current" | "error">("loading");
+  const [workspaceSyncError, setWorkspaceSyncError] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [responders, setResponders] = useState<Responder[]>([]);
   const [selectedCaseId, setSelectedCaseId] = useState("");
 
@@ -85,15 +90,23 @@ export default function App() {
   // Session bootstrap
   useEffect(() => {
     let cancelled = false;
-    const authError = new URLSearchParams(window.location.search).get("authError");
+    const authParams = new URLSearchParams(window.location.search);
+    const authError = authParams.get("authError");
+    const linkedGoogle = authParams.get("authNotice") === "google_linked";
     const authErrorMessages: Record<string, string> = {
       google_cancelled: "Google sign-in was cancelled.",
       google_unavailable: "Google sign-in is not configured on this server.",
       google_account_unprovisioned: "This Google account is not registered for RESCUE.",
+      google_member_only: "This sign-in is for users only. Control Room operators must use the Control Room sign-in.",
+      google_link_required: "This email already has a user account. Sign in with its password and link Google from Settings.",
+      google_link_expired: "Your session expired before Google could be linked. Sign in and try again.",
+      google_link_conflict: "This Google account or email is already linked to another account.",
       google_failed: "Google sign-in could not be completed. Please try again.",
     };
     if (authError && authErrorMessages[authError]) {
       setAuthNotice(authErrorMessages[authError]);
+    }
+    if ((authError && authErrorMessages[authError]) || linkedGoogle) {
       window.history.replaceState({}, "", window.location.pathname);
     }
 
@@ -102,6 +115,8 @@ export default function App() {
         if (cancelled) return;
         setGoogleEnabled(providers.googleEnabled);
         if (session.authenticated) {
+          if (linkedGoogle) setToast("Google account linked successfully.");
+          else if (authError && authErrorMessages[authError]) setToast(authErrorMessages[authError]);
           const user: AuthUser = session.user ?? {
             id: "session",
             email: session.email ?? "",
@@ -109,7 +124,7 @@ export default function App() {
             role: "member",
           };
           setAuthState({ status: "authenticated", user });
-          setView(user.role === "operator" ? "control" : "dashboard");
+          setView(user.role === "operator" ? "control" : consumeLandingView() ?? "dashboard");
         } else {
           setAuthState({ status: "unauthenticated" });
         }
@@ -136,48 +151,10 @@ export default function App() {
     }
   }, []);
 
-  const loadWorkspaceData = useCallback(async (user: AuthUser) => {
-    const [loadedProfile, loadedContacts, loadedCheckIns, loadedCases, loadedResponders] =
-      await Promise.all([
-        rescueApi.getProfile(),
-        rescueApi.getContacts(),
-        rescueApi.getCheckIns(),
-        rescueApi.cases(),
-        rescueApi.responders(),
-      ]);
-    setProfile(loadedProfile);
-    setSilent(loadedProfile.silentAlert);
-    setContacts(loadedContacts);
-    setSelectedContactIds(loadedContacts.map((contact) => contact.id));
-    setCheckIns(loadedCheckIns);
-    setCases(loadedCases);
-    setResponders(loadedResponders);
-    setSelectedCaseId((prev) => prev || loadedCases[0]?.id || "");
-    if (user.role === "operator") {
-      setView((prev) => (prev === "dashboard" ? "control" : prev));
-    }
-    void refreshTelemetry(loadedProfile.consents.shareLocation);
-  }, [refreshTelemetry]);
-
-  useEffect(() => {
-    if (authState.status !== "authenticated") return;
-    let cancelled = false;
-    loadWorkspaceData(authState.user).catch((error: Error) => {
-      if (cancelled) return;
-      if (error.message.toLowerCase().includes("sign in")) {
-        setAuthState({ status: "unauthenticated" });
-        setAuthNotice("Your session has expired. Please sign in again.");
-      } else {
-        setToast(`Could not load workspace: ${error.message}`);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [authState, loadWorkspaceData]);
-
   const activeMemberCase = useMemo(
-    () => cases.find((item) => item.userId === (authState.status === "authenticated" ? authState.user.id : "") && item.status !== "resolved") ?? undefined,
+    () => authState.status === "authenticated" && authState.user.role === "member"
+      ? cases.find((item) => item.userId === authState.user.id && item.status !== "resolved")
+      : undefined,
     [cases, authState],
   );
 
@@ -222,34 +199,72 @@ export default function App() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, [activeMemberCase?.id, activeMemberCase?.locationConsent, profile?.consents.shareLocation]);
 
+  const authenticatedId = authState.status === "authenticated" ? authState.user.id : null;
+  const authenticatedRole = authState.status === "authenticated" ? authState.user.role : null;
+
   // Server events invalidate local data; polling catches missed events and reconnections.
   useEffect(() => {
-    if (authState.status !== "authenticated") return;
+    if (!authenticatedId || !authenticatedRole) return;
     let active = true;
     let syncing = false;
     let pending = false;
+    let contactsInitialized = false;
+    let telemetryInitialized = false;
     const refresh = async () => {
       if (syncing) { pending = true; return; }
       syncing = true;
       do {
         pending = false;
         try {
-          const [latestCases, latestResponders, latestCheckIns] = await Promise.all([
+          const [latestCases, latestResponders, latestCheckIns, latestProfile, latestContacts] = await Promise.allSettled([
             rescueApi.cases(), rescueApi.responders(), rescueApi.getCheckIns(),
+            rescueApi.getProfile(), authenticatedRole === "member" ? rescueApi.getContacts() : Promise.resolve([]),
           ]);
           if (active) {
-            setCases(latestCases);
-            setResponders(latestResponders);
-            setCheckIns(latestCheckIns);
-            setSelectedCaseId((prev) => prev || latestCases[0]?.id || "");
+            if (latestCases.status === "fulfilled") {
+              setCases(latestCases.value);
+              setCasesSyncState("current");
+            } else {
+              setCasesSyncState("error");
+            }
+            if (latestResponders.status === "fulfilled") setResponders(latestResponders.value);
+            if (latestCheckIns.status === "fulfilled") { setCheckIns(latestCheckIns.value); setJourneysSyncState("current"); }
+            else setJourneysSyncState("error");
+            if (latestProfile.status === "fulfilled") {
+              const updated = latestProfile.value;
+              setProfile((previous) => JSON.stringify(previous) === JSON.stringify(updated) ? previous : updated);
+              setSilent(updated.silentAlert);
+              setAuthState((previous) => previous.status === "authenticated" && previous.user.name !== updated.name
+                ? { ...previous, user: { ...previous.user, name: updated.name } }
+                : previous);
+              if (authenticatedRole === "member" && !telemetryInitialized) {
+                telemetryInitialized = true;
+                void refreshTelemetry(updated.consents.shareLocation);
+              }
+            }
+            if (latestContacts.status === "fulfilled" && authenticatedRole === "member") {
+              const updated = latestContacts.value;
+              setContacts(updated);
+              if (!contactsInitialized) {
+                contactsInitialized = true;
+                setSelectedContactIds(updated.map((contact) => contact.id));
+              } else {
+                const available = new Set(updated.map((contact) => contact.id));
+                setSelectedContactIds((previous) => previous.filter((id) => available.has(id)));
+              }
+            }
+            const allCurrent = [latestCases, latestResponders, latestCheckIns, latestProfile, latestContacts].every((result) => result.status === "fulfilled");
+            setWorkspaceSyncError(!allCurrent);
+            if (allCurrent) setLastSyncedAt(new Date());
           }
         } catch {
-          // Keep the last known state and retry shortly.
+          if (active) { setCasesSyncState("error"); setJourneysSyncState("error"); setWorkspaceSyncError(true); }
         }
       } while (pending && active);
       syncing = false;
     };
     const events = new EventSource("/api/events");
+    void refresh();
     events.onopen = () => { if (active) { setLiveStatus("live"); void refresh(); } };
     events.onerror = () => { if (active) setLiveStatus("reconnecting"); };
     events.addEventListener("workspace", () => void refresh());
@@ -260,7 +275,7 @@ export default function App() {
       events.close();
       window.clearInterval(timer);
     };
-  }, [authState]);
+  }, [authenticatedId, authenticatedRole, refreshTelemetry]);
 
   // Three-second cancelable RESCUE Alert countdown.
   useEffect(() => {
@@ -411,6 +426,10 @@ export default function App() {
       setSelectedContactIds([]);
       setCheckIns([]);
       setCases([]);
+      setCasesSyncState("loading");
+      setJourneysSyncState("loading");
+      setWorkspaceSyncError(false);
+      setLastSyncedAt(null);
       setSelectedCaseId("");
       setView("dashboard");
     }
@@ -448,10 +467,11 @@ export default function App() {
       <LandingAuth
         googleEnabled={googleEnabled}
         initialNotice={authNotice}
-        onAuthenticated={(user) => {
+        onAuthenticated={(user, requestedView) => {
           setAuthNotice("");
           setAuthState({ status: "authenticated", user });
-          setView(user.role === "operator" ? "control" : "dashboard");
+          const storedView = consumeLandingView();
+          setView(user.role === "operator" ? "control" : requestedView ?? storedView ?? "dashboard");
         }}
       />
     );
@@ -461,22 +481,29 @@ export default function App() {
     return <div className="landing-shell"><header className="topbar"><a className="brand" href="/"><span className="brand-mark"><ShieldIcon size={22} /></span><span className="brand-name">RESCUE<span className="brand-period">.</span></span></a><LanguageSelector /></header><main className="landing-main"><section className="auth-card control-access-card"><div className="eyebrow">{tr("CONTROL ROOM ACCESS", "కంట్రోల్ రూమ్ ప్రవేశం")}</div><h1>{tr("Operator account required", "ఆపరేటర్ ఖాతా అవసరం")}</h1><p>{tr("The current account is a member account. Only authorized operators can view and manage Control Room cases.", "ప్రస్తుత ఖాతా సభ్యుని ఖాతా. అధీకృత ఆపరేటర్లు మాత్రమే కంట్రోల్ రూమ్ కేసులను చూడగలరు మరియు నిర్వహించగలరు.")}</p><div className="control-access-actions"><button type="button" className="button button-primary" onClick={() => void handleSignOut()}>{tr("Sign out and switch account", "సైన్ అవుట్ చేసి ఖాతా మార్చండి")}</button><a className="button" href="/">{tr("Return to My Safety", "నా భద్రతకు తిరిగి వెళ్లండి")}</a></div></section></main></div>;
   }
 
+  if (!controlRoomEntry && authState.user.role === "operator") {
+    return <div className="landing-shell"><header className="topbar"><span className="brand"><span className="brand-mark"><ShieldIcon size={22} /></span><span className="brand-name">RESCUE<span className="brand-period">.</span></span></span><LanguageSelector /></header><main className="landing-main"><section className="auth-card control-access-card"><div className="eyebrow">{tr("USER ACCESS", "యూజర్ ప్రవేశం")}</div><h1>{tr("User account required", "యూజర్ ఖాతా అవసరం")}</h1><p>{tr("You are signed in as a Control Room operator. Sign out to use a user account, or open the Control Room.", "మీరు కంట్రోల్ రూమ్ ఆపరేటర్‌గా సైన్ ఇన్ అయ్యారు. యూజర్ ఖాతాను ఉపయోగించడానికి సైన్ అవుట్ చేయండి లేదా కంట్రోల్ రూమ్ తెరవండి.")}</p><div className="control-access-actions"><button type="button" className="button button-primary" onClick={() => void handleSignOut()}>{tr("Sign out and switch account", "సైన్ అవుట్ చేసి ఖాతా మార్చండి")}</button><a className="button" href="/control-room">{tr("Open Control Room", "కంట్రోల్ రూమ్ తెరవండి")}</a></div></section></main></div>;
+  }
+
   const user = authState.user;
   const activeCheckInCount = checkIns.filter((c) => c.status === "active").length;
   const openCasesCount = cases.filter((c) => c.status !== "resolved").length;
+  const unreadCasesCount = cases.filter((c) => c.status !== "resolved" && c.isUnread).length;
   const activeResponder = activeMemberCase?.assignedResponder ?? responders.find((r) => r.id === activeMemberCase?.responderId);
   const visibleResponder = activeResponder?.kind === "control" ? activeResponder : undefined;
-  const dueJourney = checkIns.find((item) => item.userId === user.id && item.status === "active" && item.nextCheckAt && Date.parse(item.nextCheckAt) <= clockNow);
+  const dueJourney = user.role === "member" ? checkIns.find((item) => item.userId === user.id && item.status === "active" && item.nextCheckAt && Date.parse(item.nextCheckAt) <= clockNow) : undefined;
 
-  const navItems: { id: View; label: string; icon: IconName; badge?: number }[] = [
-    { id: "dashboard", label: tr("My Safety", "నా భద్రత"), icon: "home" },
+  const navItems: { id: View; label: string; icon: IconName; badge?: number; badgeText?: string }[] = [
+    ...(user.role === "member" ? [
+    { id: "dashboard" as const, label: tr("My Safety", "నా భద్రత"), icon: "home" as const },
     {
-      id: "safewalk",
+      id: "safewalk" as const,
       label: tr("Safe Journey", "సురక్షిత ప్రయాణం"),
-      icon: "walk",
+      icon: "walk" as const,
       badge: activeCheckInCount > 0 ? activeCheckInCount : undefined,
     },
-    { id: "contacts", label: tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు"), icon: "users" },
+    { id: "contacts" as const, label: tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు"), icon: "users" as const },
+    ] : []),
     { id: "resources", label: tr("Helplines", "సహాయ నంబర్లు"), icon: "book" },
     ...(user.role === "operator" ? [{ id: "history" as const, label: tr("History", "చరిత్ర"), icon: "history" as const }] : []),
     { id: "settings", label: tr("Settings", "సెట్టింగ్‌లు"), icon: "settings" },
@@ -486,14 +513,15 @@ export default function App() {
             id: "control" as const,
             label: tr("Control Room", "కంట్రోల్ రూమ్"),
             icon: "control" as const,
-            badge: openCasesCount > 0 ? openCasesCount : undefined,
+            badgeText: casesSyncState === "loading" ? tr("Loading", "లోడ్ అవుతోంది") : casesSyncState === "error" ? tr("Sync error", "సమకాలీకరణ లోపం") : `${unreadCasesCount} ${tr("unread", "చదవనివి")}`,
           },
         ]
       : []),
   ];
 
-  const effectiveView: View =
-    (view === "control" || view === "history") && user.role !== "operator" ? "dashboard" : view;
+  const effectiveView: View = user.role === "operator" && (view === "dashboard" || view === "safewalk" || view === "contacts")
+    ? "control"
+    : (view === "control" || view === "history") && user.role !== "operator" ? "dashboard" : view;
 
   return (
     <div className="app-shell">
@@ -501,7 +529,7 @@ export default function App() {
         <button
           type="button"
           className="brand"
-          onClick={() => setView("dashboard")}
+          onClick={() => setView(user.role === "operator" ? "control" : "dashboard")}
           aria-label="RESCUE Home"
         >
           <span className="brand-mark">
@@ -518,9 +546,9 @@ export default function App() {
         <div className="topbar-right">
           <LanguageSelector />
           {user.role === "member" && <a className="button button-small" href="/control-room"><Icon name="control" size={15} />{tr("Control Room sign in", "కంట్రోల్ రూమ్ సైన్ ఇన్")}</a>}
-          <span className="status-pill" role="status" title="Connection to the local RESCUE server">
-            <span className={`status-dot ${liveStatus === "live" ? "green" : "amber"}`} />
-            {liveStatus === "live" ? "Live" : liveStatus === "connecting" ? "Connecting" : "Reconnecting"}
+          <span className="status-pill" role="status" title="Connection and data synchronization with the local RESCUE server">
+            <span className={`status-dot ${liveStatus === "live" && !workspaceSyncError && lastSyncedAt ? "green" : "amber"}`} />
+            {workspaceSyncError ? tr("Updates delayed", "నవీకరణలు ఆలస్యం") : liveStatus === "live" && lastSyncedAt ? tr("Live", "లైవ్") : liveStatus === "reconnecting" ? tr("Reconnecting", "మళ్లీ కనెక్ట్ అవుతోంది") : tr("Connecting", "కనెక్ట్ అవుతోంది")}
           </span>
           <button
             type="button"
@@ -555,13 +583,14 @@ export default function App() {
             <Icon name={item.icon} size={15} />
             <span>{item.label}</span>
             {item.badge !== undefined && <span>({item.badge})</span>}
+            {item.badgeText && <span className="nav-count" aria-live="polite">{item.badgeText}</span>}
           </button>
         ))}
       </nav>
 
       <div className="layout">
         <aside className="sidebar">
-          <div className="sidebar-label">YOUR SAFETY SPACE</div>
+          <div className="sidebar-label">{user.role === "operator" ? tr("CONTROL ROOM", "కంట్రోల్ రూమ్") : tr("YOUR SAFETY SPACE", "మీ భద్రతా స్థలం")}</div>
           <nav className="nav-list" aria-label="Main navigation">
             {navItems.map((item) => (
               <button
@@ -573,6 +602,7 @@ export default function App() {
                 <Icon name={item.icon} size={18} />
                 <span>{item.label}</span>
                 {item.badge !== undefined && <span className="nav-count">{item.badge}</span>}
+                {item.badgeText && <span className="nav-count" aria-live="polite">{item.badgeText}</span>}
               </button>
             ))}
           </nav>
@@ -594,6 +624,27 @@ export default function App() {
         </aside>
 
         <main className="main-content">
+          <section className="workspace-updates" aria-label={tr("Current updates", "ప్రస్తుత నవీకరణలు")}>
+            <div>
+              <strong>{tr("Current updates", "ప్రస్తుత నవీకరణలు")}</strong>
+              <small>{workspaceSyncError ? tr("Some data could not refresh. Retrying automatically.", "కొన్ని వివరాలు నవీకరించబడలేదు. స్వయంచాలకంగా మళ్లీ ప్రయత్నిస్తోంది.") : lastSyncedAt ? `${tr("Last synced", "చివరిగా నవీకరించిన సమయం")}: ${lastSyncedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : tr("Loading updates…", "నవీకరణలు లోడ్ అవుతున్నాయి…")}</small>
+            </div>
+            {user.role === "operator" ? (
+              <button type="button" className="workspace-update-link" onClick={() => setView("control")}>
+                {casesSyncState === "current" ? `${unreadCasesCount} ${tr("unread alerts", "చదవని హెచ్చరికలు")} · ${openCasesCount} ${tr("open cases", "ఓపెన్ కేసులు")}` : tr("Alert count unavailable", "హెచ్చరికల సంఖ్య అందుబాటులో లేదు")}
+                {journeysSyncState === "current" ? ` · ${activeCheckInCount} ${tr("active journeys", "ప్రస్తుత ప్రయాణాలు")}` : ` · ${tr("Journey status unavailable", "ప్రయాణ స్థితి అందుబాటులో లేదు")}`}
+              </button>
+            ) : (
+              <div className="workspace-update-actions">
+                <button type="button" className="workspace-update-link" onClick={() => setView("dashboard")}>
+                  {casesSyncState !== "current" ? tr("Alert status unavailable", "హెచ్చరిక స్థితి అందుబాటులో లేదు") : activeMemberCase ? `${tr("Your alert", "మీ హెచ్చరిక")}: ${activeMemberCase.status.replace("-", " ")}` : tr("No active alert", "ప్రస్తుత హెచ్చరిక లేదు")}
+                </button>
+                <button type="button" className="workspace-update-link" onClick={() => setView("safewalk")}>
+                  {journeysSyncState !== "current" ? tr("Journey status unavailable", "ప్రయాణ స్థితి అందుబాటులో లేదు") : activeCheckInCount ? tr("Journey active", "ప్రయాణం కొనసాగుతోంది") : tr("No active journey", "ప్రస్తుత ప్రయాణం లేదు")}
+                </button>
+              </div>
+            )}
+          </section>
           {dueJourney && effectiveView !== "safewalk" && <div className="journey-reminder" role="status"><span>{tr("Journey check-in is due. Enter your passcode now.", "ప్రయాణ చెక్ ఇన్ సమయం వచ్చింది. ఇప్పుడే మీ పాస్‌కోడ్ నమోదు చేయండి.")}</span><button className="button button-small" onClick={() => setView("safewalk")}>{tr("Check in", "చెక్ ఇన్")}</button></div>}
           {effectiveView === "dashboard" && (
             <DashboardPage
@@ -674,6 +725,7 @@ export default function App() {
           {effectiveView === "settings" && (
             <SettingsPage
               profile={profile}
+              googleEnabled={googleEnabled}
               onProfileSaved={(updated) => {
                 setProfile(updated);
                 setSilent(updated.silentAlert);
@@ -693,10 +745,19 @@ export default function App() {
               cases={cases}
               checkIns={checkIns}
               responders={responders}
+              liveStatus={liveStatus}
+              casesSyncState={casesSyncState}
               selectedId={selectedCaseId}
-              onSelectCase={setSelectedCaseId}
+              onSelectCase={(id) => {
+                setSelectedCaseId(id);
+                if (cases.find((item) => item.id === id)?.isUnread) {
+                  void rescueApi.markCaseRead(id).then(() => {
+                    setCases((prev) => prev.map((item) => item.id === id ? { ...item, isUnread: false } : item));
+                  }).catch(() => setToast("Could not mark this alert as read. Please try again."));
+                }
+              }}
               onCaseUpdated={(updated) =>
-                setCases((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+                setCases((prev) => prev.map((c) => (c.id === updated.id ? { ...updated, isUnread: c.isUnread } : c)))
               }
               onRespondersUpdated={setResponders}
               onToast={setToast}

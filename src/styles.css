@@ -443,6 +443,15 @@ h1, h2, h3, h4, p {
   font-weight: 700;
 }
 
+.queue-unread-summary { color: var(--slate-600); font-size: 13px; margin-bottom: 10px; }
+.unread-label { color: var(--rose-700); font-size: 11px; font-weight: 700; }
+.workspace-updates { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 16px; margin-bottom: 16px; border: 1px solid var(--border); border-radius: 12px; background: #fff; font-size: 13px; }
+.workspace-updates > div:first-child { display: grid; gap: 2px; }
+.workspace-updates small { color: var(--slate-600); }
+.workspace-update-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.workspace-update-link { border: 0; border-radius: 8px; padding: 7px 9px; background: var(--plum-50); color: var(--plum-900); font: inherit; cursor: pointer; }
+.workspace-update-link:focus-visible { outline: 2px solid var(--plum-900); outline-offset: 2px; }
+
 .sidebar-bottom {
   margin-top: auto;
   padding-top: 18px;
@@ -607,11 +616,20 @@ h1, h2, h3, h4, p {
 }
 
 .feature-tile {
+  display: block;
+  width: 100%;
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.85);
+  text-align: left;
+  text-decoration: none;
+  font: inherit;
+  cursor: pointer;
 }
+
+.feature-tile:hover { border-color: var(--plum-700); background: #fff; }
+.feature-tile:focus-visible { outline: 2px solid var(--plum-900); outline-offset: 2px; }
 
 .feature-tile-icon {
   display: inline-grid;
@@ -624,19 +642,22 @@ h1, h2, h3, h4, p {
   color: var(--plum-900);
 }
 
-.feature-tile h3 {
+.feature-tile-title {
+  display: block;
   margin: 0 0 4px;
   color: var(--plum-950);
   font-size: 15px;
   font-weight: 700;
 }
 
-.feature-tile p {
+.feature-tile-description {
+  display: block;
   margin: 0;
   color: var(--slate-600);
   font-size: 13px;
   line-height: 1.5;
 }
+.auth-feature-notice { padding: 10px; border-radius: 8px; background: var(--plum-50); color: var(--plum-900); font-size: 13px; }
 
 .auth-card {
   padding: 28px;
@@ -1274,6 +1295,10 @@ h1, h2, h3, h4, p {
 .control-hero span { font-size: 12px; opacity: .82; }
 .control-hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .progress-action { margin-top: 8px; }
+.case-closed-notice { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--slate-100); color: var(--slate-700); font-size: 13px; }
+.case-actions-help { margin-top: 10px; color: var(--slate-700); font-size: 13px; }
+.case-actions-help summary { cursor: pointer; font-weight: 600; }
+.case-actions-help li { margin-top: 6px; }
 .stage-support-details { display: grid; gap: 3px; margin-top: 8px; overflow-wrap: anywhere; font-size: 11px; font-weight: 400; }
 .stage-support-details strong { font-size: 12px; }
 

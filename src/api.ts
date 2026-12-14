@@ -47,10 +47,10 @@ export const rescueApi = {
   register: (body: { name: string; email: string; password: string; role?: UserRole }) =>
     request<{ authenticated: true; user: AuthUser }>("/api/auth/register", json("POST", body)),
 
-  login: (email: string, password: string, requiredRole?: "operator") =>
+  login: (email: string, password: string, requiredRole: "operator" | "member") =>
     request<{ authenticated: true; email?: string; user: AuthUser }>(
       "/api/auth/login",
-      json("POST", { email, password, ...(requiredRole ? { requiredRole } : {}) }),
+      json("POST", { email, password, requiredRole }),
     ),
 
   logout: () => request<{ authenticated: false }>("/api/auth/logout", json("POST", {})),
@@ -116,6 +116,9 @@ export const rescueApi = {
     ),
 
   cases: () => request<RescueCase[]>("/api/cases"),
+
+  markCaseRead: (caseId: string) =>
+    request<{ caseId: string; isUnread: false }>(`/api/cases/${encodeURIComponent(caseId)}/read`, json("POST", {})),
 
   createCase: (body: {
     danger: DangerLevel;

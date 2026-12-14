@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
 import type {
@@ -10,10 +10,12 @@ import type {
 
 export function SettingsPage({
   profile,
+  googleEnabled,
   onProfileSaved,
   onToast,
 }: {
   profile: UserProfile | null;
+  googleEnabled: boolean;
   onProfileSaved: (updated: UserProfile) => void;
   onToast: (msg: string) => void;
 }) {
@@ -29,9 +31,16 @@ export function SettingsPage({
     profile?.consents ?? { shareLocation: false, captureAudio: false, capturePhoto: false },
   );
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [updatedElsewhere, setUpdatedElsewhere] = useState(false);
+  const lastAppliedProfile = useRef<UserProfile | null>(null);
 
   useEffect(() => {
     if (!profile) return;
+    if (dirty) {
+      if (profile !== lastAppliedProfile.current) setUpdatedElsewhere(true);
+      return;
+    }
     setName(profile.name);
     setPhone(profile.phone);
     setSafeWord(profile.safeWord);
@@ -39,7 +48,9 @@ export function SettingsPage({
     setSilentAlert(profile.silentAlert);
     setDefaultDangerLevel(profile.defaultDangerLevel);
     setConsents(profile.consents);
-  }, [profile]);
+    lastAppliedProfile.current = profile;
+    setUpdatedElsewhere(false);
+  }, [profile, dirty]);
 
   async function handleSave(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,6 +70,7 @@ export function SettingsPage({
         consents,
       });
       onProfileSaved(updated);
+      setDirty(false);
       onToast("Safety profile and preferences saved.");
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not save settings.");
@@ -82,7 +94,9 @@ export function SettingsPage({
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="two-col-grid">
+      {profile?.role === "member" && <section className="card panel" style={{ marginBottom: 16 }}><h2 style={{ margin: 0, fontSize: 18 }}>Google account</h2><p>Link Google to sign in to this existing user account.</p>{!googleEnabled ? <p>Google sign-in is not configured on this server yet.</p> : dirty ? <p>Save your settings before linking Google.</p> : <a className="button button-small" href="/api/auth/google/link">Link Google account</a>}</section>}
+      {updatedElsewhere && <p role="status">Your saved profile changed in another session. Your unsaved edits are kept; saving will apply the values shown here.</p>}
+      <form onSubmit={handleSave} onChange={() => setDirty(true)} className="two-col-grid">
         <div style={{ display: "grid", gap: 16 }}>
           <section className="card panel">
             <div className="card-topline">
@@ -146,7 +160,7 @@ export function SettingsPage({
                 <button
                   type="button"
                   className={`choice-card ${tapPattern === "3_taps" ? "selected" : ""}`}
-                  onClick={() => setTapPattern("3_taps")}
+                  onClick={() => { setTapPattern("3_taps"); setDirty(true); }}
                   aria-pressed={tapPattern === "3_taps"}
                 >
                   <strong>3 rapid taps · Default</strong>
@@ -155,7 +169,7 @@ export function SettingsPage({
                 <button
                   type="button"
                   className={`choice-card ${tapPattern === "5_taps" ? "selected" : ""}`}
-                  onClick={() => setTapPattern("5_taps")}
+                  onClick={() => { setTapPattern("5_taps"); setDirty(true); }}
                   aria-pressed={tapPattern === "5_taps"}
                 >
                   <strong>5 rapid taps</strong>
@@ -177,7 +191,7 @@ export function SettingsPage({
                 role="switch"
                 aria-checked={silentAlert}
                 aria-label="Toggle Silent Alert default"
-                onClick={() => setSilentAlert((prev) => !prev)}
+                onClick={() => { setSilentAlert((prev) => !prev); setDirty(true); }}
               >
                 <span />
               </button>

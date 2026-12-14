@@ -4,6 +4,7 @@ import { Icon, ShieldIcon } from "../components/Icons";
 import type { AuthUser, ResourcesPayload } from "../types";
 import { ResourcesPage } from "./ResourcesPage";
 import { LanguageSelector, useLanguage } from "../language";
+import { consumeLandingView, rememberLandingView, type MemberLandingView } from "../utils/landingIntent";
 
 export function LandingAuth({
   googleEnabled,
@@ -12,7 +13,7 @@ export function LandingAuth({
 }: {
   googleEnabled: boolean;
   initialNotice: string;
-  onAuthenticated: (user: AuthUser) => void;
+  onAuthenticated: (user: AuthUser, requestedView?: MemberLandingView) => void;
 }) {
   const { tr } = useLanguage();
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -23,6 +24,27 @@ export function LandingAuth({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialNotice);
   const [resources, setResources] = useState<ResourcesPayload | null>(null);
+  const [requestedView, setRequestedView] = useState<MemberLandingView>();
+  const [featureNotice, setFeatureNotice] = useState("");
+
+  function togglePublicResources(show: boolean) {
+    setShowPublicResources(show);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function showAccountForm(nextMode: "login" | "register") {
+    setMode(nextMode);
+    setError("");
+    document.getElementById("auth-heading")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    document.getElementById("auth-heading")?.focus({ preventScroll: true });
+  }
+
+  function openMemberFeature(view: MemberLandingView, name: string) {
+    setRequestedView(view);
+    rememberLandingView(view);
+    setFeatureNotice(tr(`Sign in or create an account to open ${name}.`, `${name} తెరవడానికి సైన్ ఇన్ చేయండి లేదా ఖాతా సృష్టించండి.`));
+    showAccountForm("login");
+  }
 
   useEffect(() => {
     setError(initialNotice);
@@ -61,15 +83,15 @@ export function LandingAuth({
     setLoading(true);
     try {
       if (mode === "login") {
-        const res = await rescueApi.login(email.trim(), password);
-        onAuthenticated(res.user);
+        const res = await rescueApi.login(email.trim(), password, "member");
+        onAuthenticated(res.user, requestedView);
       } else {
         const res = await rescueApi.register({
           name: name.trim(),
           email: email.trim(),
           password,
         });
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, requestedView);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
@@ -84,7 +106,7 @@ export function LandingAuth({
         <button
           type="button"
           className="brand"
-          onClick={() => setShowPublicResources(false)}
+          onClick={() => togglePublicResources(false)}
           aria-label="RESCUE Home"
         >
           <span className="brand-mark">
@@ -100,14 +122,14 @@ export function LandingAuth({
 
         <div className="topbar-right">
           <LanguageSelector />
-          <a className="button button-small" href="/control-room">
+          <a className="button button-small" href="/control-room" onClick={() => { consumeLandingView(); }}>
             <Icon name="control" size={15} />
             {tr("Control Room sign in", "కంట్రోల్ రూమ్ సైన్ ఇన్")}
           </a>
           <button
             type="button"
             className="button button-small"
-            onClick={() => setShowPublicResources((prev) => !prev)}
+            onClick={() => togglePublicResources(!showPublicResources)}
           >
             <Icon name="phone" size={15} />
             {showPublicResources ? tr("Sign in / Register", "సైన్ ఇన్ / నమోదు") : tr("Helplines", "సహాయ నంబర్లు")}
@@ -119,7 +141,7 @@ export function LandingAuth({
         {showPublicResources ? (
           <ResourcesPage
             preloaded={resources}
-            onBack={() => setShowPublicResources(false)}
+            onBack={() => togglePublicResources(false)}
           />
         ) : (
           <>
@@ -137,7 +159,7 @@ export function LandingAuth({
                   <button
                     type="button"
                     className="button button-rose"
-                    onClick={() => setShowPublicResources(true)}
+                    onClick={() => togglePublicResources(true)}
                   >
                     <Icon name="phone" size={17} />
                     {tr("View helplines", "సహాయ నంబర్లు చూడండి")}
@@ -145,49 +167,49 @@ export function LandingAuth({
                   <button
                     type="button"
                     className="button"
-                    onClick={() => setMode("register")}
+                    onClick={() => showAccountForm("register")}
                   >
                     {tr("Create an account", "ఖాతా సృష్టించండి")}
                   </button>
                 </div>
 
                 <div className="feature-grid">
-                  <div className="feature-tile">
+                  <button type="button" className="feature-tile" onClick={() => openMemberFeature("dashboard", tr("RESCUE Alert", "RESCUE హెచ్చరిక"))}>
                     <span className="feature-tile-icon">
                       <ShieldIcon size={18} />
                     </span>
-                    <h3>{tr("RESCUE Alert", "RESCUE హెచ్చరిక")}</h3>
-                    <p>
+                    <strong className="feature-tile-title">{tr("RESCUE Alert", "RESCUE హెచ్చరిక")}</strong>
+                    <span className="feature-tile-description">
                       {tr("Create an alert with a few taps and share your location with consent.", "కొన్ని ట్యాప్‌లతో హెచ్చరికను సృష్టించండి మరియు అనుమతితో మీ స్థలాన్ని పంచుకోండి.")}
-                    </p>
-                  </div>
-                  <div className="feature-tile">
+                    </span>
+                  </button>
+                  <button type="button" className="feature-tile" onClick={() => openMemberFeature("safewalk", tr("Safe Journey", "సురక్షిత ప్రయాణం"))}>
                     <span className="feature-tile-icon">
                       <Icon name="walk" size={18} />
                     </span>
-                    <h3>{tr("Safe Journey", "సురక్షిత ప్రయాణం")}</h3>
-                    <p>
+                    <strong className="feature-tile-title">{tr("Safe Journey", "సురక్షిత ప్రయాణం")}</strong>
+                    <span className="feature-tile-description">
                       {tr("Set your route and check in during your journey.", "మీ మార్గాన్ని సెట్ చేసి ప్రయాణంలో చెక్ ఇన్ చేయండి.")}
-                    </p>
-                  </div>
-                  <div className="feature-tile">
+                    </span>
+                  </button>
+                  <button type="button" className="feature-tile" onClick={() => openMemberFeature("contacts", tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు"))}>
                     <span className="feature-tile-icon">
                       <Icon name="users" size={18} />
                     </span>
-                    <h3>{tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు")}</h3>
-                    <p>
+                    <strong className="feature-tile-title">{tr("Trusted Contacts", "విశ్వసనీయ పరిచయాలు")}</strong>
+                    <span className="feature-tile-description">
                       {tr("Keep trusted people and their contact details together.", "విశ్వసనీయ వ్యక్తులు మరియు వారి ఫోన్ వివరాలను ఒకేచోట ఉంచండి.")}
-                    </p>
-                  </div>
-                  <div className="feature-tile">
+                    </span>
+                  </button>
+                  <a className="feature-tile" href="/control-room" onClick={() => { consumeLandingView(); }}>
                     <span className="feature-tile-icon">
                       <Icon name="chat" size={18} />
                     </span>
-                    <h3>{tr("Control Room", "కంట్రోల్ రూమ్")}</h3>
-                    <p>
+                    <strong className="feature-tile-title">{tr("Control Room", "కంట్రోల్ రూమ్")}</strong>
+                    <span className="feature-tile-description">
                       {tr("Review alerts and communicate with the local support team.", "హెచ్చరికలను చూడండి మరియు స్థానిక సహాయ బృందంతో మాట్లాడండి.")}
-                    </p>
-                  </div>
+                    </span>
+                  </a>
                 </div>
               </section>
 
@@ -222,14 +244,16 @@ export function LandingAuth({
                 <div className="eyebrow">
                   {mode === "login" ? tr("WELCOME BACK", "తిరిగి స్వాగతం") : tr("GET STARTED", "ప్రారంభించండి")}
                 </div>
-                <h2 id="auth-heading">
-                  {mode === "login" ? tr("Sign in to RESCUE", "RESCUE లో సైన్ ఇన్ చేయండి") : tr("Create your RESCUE account", "RESCUE ఖాతా సృష్టించండి")}
+                <h2 id="auth-heading" tabIndex={-1}>
+                  {mode === "login" ? tr("User sign in", "యూజర్ సైన్ ఇన్") : tr("Create your RESCUE account", "RESCUE ఖాతా సృష్టించండి")}
                 </h2>
                 <p className="auth-description">
                   {mode === "login"
-                    ? tr("Access your safety dashboard and journey check-ins.", "మీ భద్రతా డాష్‌బోర్డ్ మరియు ప్రయాణ చెక్ ఇన్‌లను చూడండి.")
+                    ? tr("Use your user account to access your safety dashboard and journey check-ins. Control Room operators must use the separate Control Room sign-in.", "మీ భద్రతా డాష్‌బోర్డ్ మరియు ప్రయాణ చెక్ ఇన్‌ల కోసం యూజర్ ఖాతాను ఉపయోగించండి. ఆపరేటర్లు ప్రత్యేక కంట్రోల్ రూమ్ సైన్ ఇన్‌ను ఉపయోగించాలి.")
                     : tr("Create a personal safety account. Operator accounts are provisioned separately.", "వ్యక్తిగత భద్రతా ఖాతాను సృష్టించండి. ఆపరేటర్ ఖాతాలు విడిగా అందించబడతాయి.")}
                 </p>
+
+                {featureNotice && <p className="auth-feature-notice" role="status">{featureNotice}</p>}
 
                 {error && (
                   <div className="auth-error" role="alert">
@@ -237,18 +261,22 @@ export function LandingAuth({
                   </div>
                 )}
 
-                {googleEnabled && (
+                {(
                   <>
                     <button
                       type="button"
                       className="google-signin-button"
-                      onClick={() => window.location.assign("/api/auth/google")}
+                      onClick={() => {
+                        if (googleEnabled) window.location.assign("/api/auth/google");
+                        else setError(tr("Google sign-in is not configured yet. Use email sign-in or ask the administrator to finish Google setup.", "Google సైన్ ఇన్ ఇంకా సెటప్ చేయలేదు. ఇమెయిల్‌తో సైన్ ఇన్ చేయండి లేదా సెటప్ కోసం నిర్వాహకుడిని అడగండి."));
+                      }}
                     >
                       <span className="google-letter" aria-hidden="true">
                         G
                       </span>
-                      Continue with Google
+                      {tr("Continue with Google", "Google తో కొనసాగించండి")}
                     </button>
+                    {!googleEnabled && <small>{tr("Google sign-in is not configured yet. Ask the administrator to finish setup.", "Google సైన్ ఇన్ ఇంకా కాన్ఫిగర్ చేయలేదు. సెటప్ పూర్తి చేయడానికి నిర్వాహకుడిని అడగండి.")}</small>}
                     <div className="auth-divider">
                       <span>or continue with email</span>
                     </div>
@@ -281,7 +309,7 @@ export function LandingAuth({
                       id="auth-email"
                       className="field-input"
                       type="email"
-                      autoComplete="email"
+                      autoComplete="section-rescue-user username"
                       required
                       maxLength={254}
                       placeholder="you@example.com"
@@ -296,7 +324,7 @@ export function LandingAuth({
                       id="auth-password"
                       className="field-input"
                       type="password"
-                      autoComplete={mode === "login" ? "current-password" : "new-password"}
+                      autoComplete={mode === "login" ? "section-rescue-user current-password" : "section-rescue-user new-password"}
                       required
                       minLength={mode === "register" ? 8 : undefined}
                       maxLength={128}
@@ -348,7 +376,7 @@ export function LandingAuth({
                   <button
                     type="button"
                     className="button button-small"
-                    onClick={() => setShowPublicResources(true)}
+                    onClick={() => togglePublicResources(true)}
                   >
                     View all helplines &amp; safety plan
                   </button>

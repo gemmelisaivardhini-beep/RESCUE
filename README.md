@@ -43,7 +43,7 @@ Remove-Variable email, securePassword, password
 
 The account command defaults to the operator role; add `--role member` after the script path to provision a member instead. Members can also register from the sign-in page. Passwords are stored as salted scrypt hashes; browser sessions use HttpOnly, SameSite cookies and expire after 12 hours. There is no password-reset flow.
 
-Open `http://127.0.0.1:3001/control-room` and sign in with the operator account to access the Control Room directly. Member accounts cannot access it. If a member is already signed in on that browser, use the displayed sign-out button to switch accounts.
+Use `http://127.0.0.1:3001/` for member registration and sign-in. Open `http://127.0.0.1:3001/control-room` and sign in with an operator account to access the Control Room. Each sign-in accepts only its own role. If another account is already signed in on that browser, use the displayed sign-out button to switch accounts.
 
 ## Assign a support member to a case
 
@@ -53,21 +53,20 @@ In **Cases**, acknowledge the alert and select the approved support member. A co
 
 ## Configure Google sign-in
 
-Create a Google OAuth 2.0 Web application client. Add this authorized redirect URI in Google Cloud Console:
+In your Google OAuth 2.0 Web client, add this authorized redirect URI in Google Cloud Console:
 
 ```text
-http://127.0.0.1:5173/api/auth/google/callback
+http://127.0.0.1:3001/api/auth/google/callback
 ```
 
-Set the client credentials in the same PowerShell window used to start the API, then restart `npm run dev:api`:
+From the project folder, run this local setup script. It prompts for the client ID and a hidden client secret and writes them to the Git-ignored `.env.google` file. Do not post the secret in chat or commit the file.
 
 ```powershell
-$env:GOOGLE_CLIENT_ID = "<your-client-id>"
-$env:GOOGLE_CLIENT_SECRET = "<your-client-secret>"
-npm run dev:api
+& .\scripts\configure-google.ps1
+npm start
 ```
 
-The redirect URI defaults to the local URL above; override it with `GOOGLE_REDIRECT_URI` if needed. Set `RESCUE_FRONTEND_URL` if the frontend is served from a different URL. Never commit OAuth credentials. Google sign-in only accepts an email that an administrator has already provisioned with the account command above; it does not create accounts automatically. The flow uses OAuth state, PKCE, nonce, and signature-verified Google ID tokens.
+Restart the server after setup and open `http://127.0.0.1:3001`. The user sign-in offers Google and creates a member account the first time a new Google identity signs in. An existing password user must sign in normally and choose **Link Google account** in Settings; accounts are never linked just because their emails match. Control Room operators use their separate password sign-in. The flow uses OAuth state, PKCE, nonce, signed ID tokens, and Google's stable subject identifier. For the Vite development server, register `http://127.0.0.1:5173/api/auth/google/callback` as an additional redirect and set `GOOGLE_REDIRECT_URI` and `RESCUE_FRONTEND_URL` to the Vite URLs before starting the API.
 
 Run the API tests with `npm run test:api` and build/type-check the frontend with `npm run build`.
 

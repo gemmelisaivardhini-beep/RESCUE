@@ -143,6 +143,7 @@ export type RescueCase = {
   recordingConsent: boolean;
   evidenceConsent: boolean;
   responderId?: string;
+  isUnread?: boolean;
   assignedResponder?: Responder | null;
   assignmentHasOperatorAccount?: boolean;
   assignmentAcceptedAt?: string | null;

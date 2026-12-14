@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon } from "../components/Icons";
 import { CaseProgress } from "../components/CaseProgress";
@@ -22,6 +22,8 @@ export function ControlRoomPage({
   cases,
   checkIns,
   responders,
+  liveStatus,
+  casesSyncState,
   selectedId,
   onSelectCase,
   onCaseUpdated,
@@ -32,6 +34,8 @@ export function ControlRoomPage({
   cases: RescueCase[];
   checkIns: CheckIn[];
   responders: Responder[];
+  liveStatus: "connecting" | "live" | "reconnecting";
+  casesSyncState: "loading" | "current" | "error";
   selectedId: string;
   onSelectCase: (id: string) => void;
   onCaseUpdated: (updated: RescueCase) => void;
@@ -42,6 +46,9 @@ export function ControlRoomPage({
   const [tab, setTab] = useState<"cases" | "directory" | "audit">("cases");
   const [pendingResponderId, setPendingResponderId] = useState("");
   const [assigningResponder, setAssigningResponder] = useState(false);
+  const [pendingStatus, setPendingStatus] = useState("");
+  const [caseActionBusy, setCaseActionBusy] = useState(false);
+  const actionInFlight = useRef(false);
   const [newResponderName, setNewResponderName] = useState("");
   const [responderPhone, setResponderPhone] = useState("");
   const [contactEmail, setContactEmail] = useState("");
@@ -50,7 +57,7 @@ export function ControlRoomPage({
   const [savingResponder, setSavingResponder] = useState(false);
   const [operators, setOperators] = useState<OperatorAccount[]>([]);
   const [operatorLoadError, setOperatorLoadError] = useState("");
-  const [chatText, setChatText] = useState("");
+  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
@@ -65,7 +72,9 @@ export function ControlRoomPage({
     );
   });
 
-  const selected = orderedCases.find((item) => item.id === selectedId) ?? orderedCases[0];
+  const selected = orderedCases.find((item) => item.id === selectedId);
+  const chatText = selected ? chatDrafts[selected.id] ?? "" : "";
+  const unreadCount = cases.filter((item) => item.status !== "resolved" && item.isUnread).length;
   const directoryResponder = responders.find((item) => item.id === selected?.responderId);
   const selectedResponder = selected?.assignedResponder ?? directoryResponder;
   const acknowledgement = selected?.actions.find(
@@ -78,6 +87,10 @@ export function ControlRoomPage({
   useEffect(() => {
     setPendingResponderId(selected?.responderId ?? "");
   }, [selected?.id, selected?.responderId]);
+
+  useEffect(() => {
+    setPendingStatus(selected?.responderAction ?? "");
+  }, [selected?.id, selected?.responderAction]);
 
   useEffect(() => {
     if (tab !== "directory") return;
@@ -110,20 +123,28 @@ export function ControlRoomPage({
     };
   }, [tab, onToast, cases]);
 
-  async function runCaseAction(promise: Promise<RescueCase>, successMsg?: string) {
+  async function runCaseAction(action: () => Promise<RescueCase>, successMsg?: string) {
+    if (actionInFlight.current) return false;
+    actionInFlight.current = true;
+    setCaseActionBusy(true);
     try {
-      const updated = await promise;
+      const updated = await action();
       onCaseUpdated(updated);
       if (successMsg) onToast(successMsg);
       return true;
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Action failed.");
       return false;
+    } finally {
+      actionInFlight.current = false;
+      setCaseActionBusy(false);
     }
   }
 
   async function assignSupport() {
-    if (!selected || !pendingResponderId || pendingResponderId === selected.responderId || assigningResponder) return;
+    if (!selected || !pendingResponderId || pendingResponderId === selected.responderId || actionInFlight.current) return;
+    actionInFlight.current = true;
+    setCaseActionBusy(true);
     setAssigningResponder(true);
     try {
       if (!acknowledgement) {
@@ -137,6 +158,8 @@ export function ControlRoomPage({
       onToast(err instanceof Error ? err.message : "Could not assign support to this case.");
     } finally {
       setAssigningResponder(false);
+      actionInFlight.current = false;
+      setCaseActionBusy(false);
     }
   }
 
@@ -176,8 +199,12 @@ export function ControlRoomPage({
   async function handleSendMessage(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selected || !chatText.trim()) return;
+    const caseId = selected.id;
+    const draft = chatText;
     const message = chatText.trim();
-    if (await runCaseAction(rescueApi.sendMessage(selected.id, message))) setChatText("");
+    if (await runCaseAction(() => rescueApi.sendMessage(caseId, message))) {
+      setChatDrafts((previous) => previous[caseId] === draft ? { ...previous, [caseId]: "" } : previous);
+    }
   }
 
   return (
@@ -226,23 +253,23 @@ export function ControlRoomPage({
           </section>}
           {orderedCases.length === 0 ? (
             <div className="card panel">
-              <strong>No active or recorded RESCUE Alert cases.</strong>
-              <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 14 }}>
-                New RESCUE Alerts and escalated Safe-Walk timers appear here as they arrive.
-              </p>
+              <strong>{casesSyncState === "loading" ? tr("Loading alerts…", "హెచ్చరికలు లోడ్ అవుతున్నాయి…") : casesSyncState === "error" ? tr("Unable to refresh alerts", "హెచ్చరికలను నవీకరించలేకపోయాం") : tr("No active or recorded RESCUE Alert cases.", "ప్రస్తుతం RESCUE హెచ్చరిక కేసులు లేవు.")}</strong>
+              <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 14 }}>{casesSyncState === "error" ? tr("The app will retry automatically.", "యాప్ స్వయంచాలకంగా మళ్లీ ప్రయత్నిస్తుంది.") : tr("New RESCUE Alerts and escalated Safe-Walk timers appear here as they arrive.", "కొత్త హెచ్చరికలు మరియు ప్రయాణ హెచ్చరికలు ఇక్కడ కనిపిస్తాయి.")}</p>
             </div>
           ) : (
             <div className="control-grid">
               <aside className="card panel">
                 <div className="section-heading">
                   <div>
-                    <div className="eyebrow">LIVE QUEUE</div>
+                    <div className="eyebrow">{tr("ALERT QUEUE", "హెచ్చరికల జాబితా")}</div>
                     <h2 style={{ fontSize: 18 }}>Alert Queue</h2>
+                    <small>{tr("Select an alert to mark it as read.", "హెచ్చరికను చదివినట్లు గుర్తించడానికి ఎంచుకోండి.")}</small>
                   </div>
                   <span className="status-pill">
-                    <span className="status-dot green" /> Live queue
+                    <span className={`status-dot ${liveStatus === "live" && casesSyncState === "current" ? "green" : "amber"}`} /> {casesSyncState === "error" ? tr("Sync error", "సమకాలీకరణ లోపం") : liveStatus === "live" && casesSyncState === "current" ? tr("Live queue", "లైవ్ జాబితా") : tr("Connecting", "కనెక్ట్ అవుతోంది")}
                   </span>
                 </div>
+                <div className="queue-unread-summary" role="status">{casesSyncState === "loading" ? tr("Loading alerts…", "హెచ్చరికలు లోడ్ అవుతున్నాయి…") : casesSyncState === "error" ? tr("Unable to refresh alerts. Retrying…", "హెచ్చరికలను నవీకరించలేకపోయాం. మళ్లీ ప్రయత్నిస్తున్నాం…") : `${unreadCount} ${tr("unread open alerts", "చదవని ఓపెన్ హెచ్చరికలు")}`}</div>
                 <div className="queue-list">
                   {orderedCases.map((item) => (
                     <button
@@ -253,6 +280,7 @@ export function ControlRoomPage({
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                         <strong style={{ fontSize: 14 }}>{item.profileName}</strong>
+                        {item.isUnread && item.status !== "resolved" && <span className="unread-label">{tr("Unread", "చదవలేదు")}</span>}
                         <span className={`severity-badge ${item.danger.toLowerCase()}`}>
                           {item.danger}
                         </span>
@@ -261,18 +289,15 @@ export function ControlRoomPage({
                         {item.id} · {item.status}
                       </span>
                       <span style={{ fontSize: 12, color: "var(--slate-500)" }}>
-                        Waiting{" "}
-                        {Math.max(
-                          0,
-                          Math.floor((Date.now() - new Date(item.createdAt).getTime()) / 60_000),
-                        )}{" "}
-                        min · {formatTimeLabel(item.createdAt)} · {item.location}
+                        {tr("Created", "సృష్టించిన సమయం")} {formatTimeLabel(item.createdAt)} · {item.location}
                       </span>
                       <span style={{ fontSize: 12, color: "var(--slate-600)" }}>{tr("Battery", "బ్యాటరీ")}: {item.batteryPercent === null ? tr("Not reported", "అందుబాటులో లేదు") : `${item.batteryPercent}%`}</span>
                     </button>
                   ))}
                 </div>
               </aside>
+
+              {!selected && <section className="card panel"><strong>{tr("Select an alert to view its details", "వివరాలను చూడటానికి హెచ్చరికను ఎంచుకోండి")}</strong><p>{tr("Unread alerts are marked in the queue. Selecting one marks it as read for your account.", "చదవని హెచ్చరికలు జాబితాలో గుర్తించబడతాయి. ఒకటి ఎంచుకుంటే మీ ఖాతాకు చదివినట్లు గుర్తించబడుతుంది.")}</p></section>}
 
               {selected && (
                 <section style={{ display: "grid", gap: 16 }}>
@@ -381,33 +406,46 @@ export function ControlRoomPage({
 
                     <div>
                       <div className="eyebrow" style={{ marginBottom: 8 }}>CASE PROGRESS</div>
+                      {selected.status === "resolved" && <p className="case-closed-notice" role="status">{tr("This case is closed. Its timeline is read-only; choose an open case to acknowledge, assign support, update status, or send a message.", "ఈ కేసు ముగిసింది. వివరాలను మాత్రమే చూడవచ్చు; చర్యల కోసం ఓపెన్ కేసును ఎంచుకోండి.")}</p>}
                       <CaseProgress
                         item={selected}
                         responder={selectedResponder}
-                        onAcknowledge={() => void runCaseAction(rescueApi.acknowledge(selected.id), "Alert acknowledged.")}
-                        onAssign={() => document.getElementById("ctrl-assign")?.focus()}
-                        onAccept={directoryResponder?.operatorUserId === user.id ? () => void runCaseAction(rescueApi.acceptAssignment(selected.id), "Assignment accepted.") : undefined}
-                        onStart={() => void runCaseAction(rescueApi.setResponderStatus(selected.id, "Case in progress"), "Case is in progress.")}
-                        onResolve={() => void runCaseAction(rescueApi.closeCase(selected.id), "Case resolved.")}
+                        busy={caseActionBusy}
+                        needsSupportProfile={verifiedResponders.length === 0}
+                        onAcknowledge={() => void runCaseAction(() => rescueApi.acknowledge(selected.id), "Alert acknowledged.")}
+                        onAssign={() => { if (verifiedResponders.length === 0) { setTab("directory"); onToast("Add and locally approve a support member, then return to the case."); } else document.getElementById("ctrl-assign")?.focus(); }}
+                        onAccept={directoryResponder?.operatorUserId === user.id ? () => void runCaseAction(() => rescueApi.acceptAssignment(selected.id), "Assignment accepted.") : undefined}
+                        onStart={() => void runCaseAction(() => rescueApi.setResponderStatus(selected.id, "Case in progress"), "Case is in progress.")}
+                        onResolve={() => void runCaseAction(() => rescueApi.closeCase(selected.id), "Case resolved.")}
                       />
+                      <details className="case-actions-help">
+                        <summary>{tr("How case actions work", "కేసు చర్యలు ఎలా పని చేస్తాయి")}</summary>
+                        <ol>
+                          <li>{tr("Acknowledge records that the Control Team has seen the alert.", "స్వీకరించడం ద్వారా కంట్రోల్ టీమ్ హెచ్చరికను చూసినట్లు నమోదు అవుతుంది.")}</li>
+                          <li>{tr("Select an approved support member and assign them to this case. Call them manually; assignment does not notify them.", "ఆమోదించిన సహాయకుడిని ఈ కేసుకు కేటాయించి, వారికి స్వయంగా కాల్ చేయండి. కేటాయింపు ద్వారా సమాచారం పంపబడదు.")}</li>
+                          <li>{tr("Choose a responder status and press Update status to save it. Use chat to message the member in this app.", "సహాయకుడి స్థితిని ఎంచుకుని నవీకరణ బటన్ నొక్కండి. యాప్‌లో సందేశం పంపడానికి చాట్ ఉపయోగించండి.")}</li>
+                          <li>{tr("Mark resolved only when the case can be closed. Closed cases are read-only.", "కేసును ముగించవచ్చని నిర్ధారించిన తర్వాత మాత్రమే పరిష్కరించబడినట్లు గుర్తించండి. ముగిసిన కేసులను చూడడం మాత్రమే సాధ్యం.")}</li>
+                          <li>{tr("Police and emergency-service integration is unavailable; this app does not contact them.", "పోలీసులు మరియు అత్యవసర సేవల అనుసంధానం లేదు; ఈ యాప్ వారిని సంప్రదించదు.")}</li>
+                        </ol>
+                      </details>
                     </div>
 
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-                      <button
+                      {!acknowledgement && selected.status !== "resolved" && <button
                         type="button"
                         className="button button-primary button-small"
-                        disabled={Boolean(acknowledgement) || selected.status === "resolved"}
+                        disabled={caseActionBusy}
                         onClick={() =>
                           runCaseAction(
-                            rescueApi.acknowledge(selected.id),
+                            () => rescueApi.acknowledge(selected.id),
                             "Alert acknowledged.",
                           )
                         }
                       >
                         Acknowledge Alert
-                      </button>
+                      </button>}
                       {selected.responderId && directoryResponder?.operatorUserId === user.id && !selected.assignmentAcceptedAt && selected.status !== "resolved" && (
-                        <button type="button" className="button button-primary button-small" onClick={() => void runCaseAction(rescueApi.acceptAssignment(selected.id), "Assignment accepted.")}>Accept My Assignment</button>
+                        <button type="button" className="button button-primary button-small" disabled={caseActionBusy} onClick={() => void runCaseAction(() => rescueApi.acceptAssignment(selected.id), "Assignment accepted.")}>Accept My Assignment</button>
                       )}
                       {selectedResponder?.phone && <a className="button button-small" href={`tel:${selectedResponder.phone}`}><Icon name="phone" size={14} />Call Assigned Support</a>}
                       {selected.userPhone && (
@@ -423,8 +461,9 @@ export function ControlRoomPage({
                         <button
                           type="button"
                           className="button button-safe button-small"
+                          disabled={caseActionBusy}
                           onClick={() =>
-                            runCaseAction(rescueApi.closeCase(selected.id), "Case resolved.")
+                            runCaseAction(() => rescueApi.closeCase(selected.id), "Case resolved.")
                           }
                         >
                           Mark Resolved
@@ -436,13 +475,13 @@ export function ControlRoomPage({
                       Police and emergency-service integration is unavailable.
                     </p>
 
-                    <div className="two-col-grid">
+                    {selected.status !== "resolved" && <div className="two-col-grid">
                       <div className="field-group">
                         <label htmlFor="ctrl-assign">Assign support to this case</label>
                         <select
                           id="ctrl-assign"
                           className="field-select"
-                          disabled={selected.status === "resolved" || assigningResponder}
+                          disabled={caseActionBusy || verifiedResponders.length === 0}
                           value={pendingResponderId}
                           onChange={(event) => setPendingResponderId(event.target.value)}
                         >
@@ -454,10 +493,11 @@ export function ControlRoomPage({
                             </option>
                           ))}
                         </select>
-                        <button type="button" className="button button-primary button-small" disabled={selected.status === "resolved" || assigningResponder || !pendingResponderId || pendingResponderId === selected.responderId} onClick={() => void assignSupport()}>
+                        <button type="button" className="button button-primary button-small" disabled={caseActionBusy || !pendingResponderId || pendingResponderId === selected.responderId} onClick={() => void assignSupport()}>
                           {assigningResponder ? tr("Assigning…", "కేటాయిస్తున్నారు…") : !acknowledgement ? tr("Acknowledge & assign to this case", "కేసును స్వీకరించి సహాయకుడిని కేటాయించండి") : selected.responderId ? tr("Reassign support", "మరొక సహాయకుడిని కేటాయించండి") : tr("Assign to this case", "ఈ కేసుకు కేటాయించండి")}
                         </button>
                         <small>{verifiedResponders.length === 0 ? tr("First add and locally approve a support member in Responders.", "ముందుగా Responders లో సహాయకుడిని చేర్చి స్థానికంగా ఆమోదించండి.") : tr("Select an approved member, then press the assign button. Approving a profile alone does not assign a case.", "ఆమోదించిన సభ్యుడిని ఎంచుకుని కేటాయించే బటన్ నొక్కండి. ప్రొఫైల్ ఆమోదం మాత్రమే కేసుకు కేటాయించదు.")}</small>
+                        {verifiedResponders.length === 0 && <button type="button" className="button button-small" onClick={() => setTab("directory")}>{tr("Add support member", "సహాయకుడిని చేర్చండి")}</button>}
                       </div>
 
                       <div className="field-group">
@@ -466,17 +506,12 @@ export function ControlRoomPage({
                           id="ctrl-status"
                           className="field-select"
                           disabled={
-                            selected.status === "resolved" ||
+                            caseActionBusy ||
                             !selected.responderId ||
                             selectedResponder?.kind !== "control"
                           }
-                          value={selected.responderAction}
-                          onChange={(event) =>
-                            void runCaseAction(
-                              rescueApi.setResponderStatus(selected.id, event.target.value),
-                              `Status updated to ${event.target.value}.`,
-                            )
-                          }
+                          value={pendingStatus}
+                          onChange={(event) => setPendingStatus(event.target.value)}
                         >
                           {!RESPONDER_STATUSES.includes(selected.responderAction) && <option value={selected.responderAction}>{selected.responderAction}</option>}
                           {RESPONDER_STATUSES.map((st) => (
@@ -485,8 +520,10 @@ export function ControlRoomPage({
                             </option>
                           ))}
                         </select>
+                        <button type="button" className="button button-small" disabled={caseActionBusy || !selected.responderId || selectedResponder?.kind !== "control" || !pendingStatus || pendingStatus === selected.responderAction} onClick={() => void runCaseAction(() => rescueApi.setResponderStatus(selected.id, pendingStatus), `Status updated to ${pendingStatus}.`)}>{tr("Update status", "స్థితిని నవీకరించండి")}</button>
+                        <small>{!selected.responderId ? tr("Assign support before updating the responder status.", "స్థితిని నవీకరించే ముందు సహాయకుడిని కేటాయించండి.") : pendingStatus === "Case resolved" ? tr("Updating to Case resolved will close this case.", "కేసు పరిష్కరించబడినట్లు మార్చితే కేసు ముగుస్తుంది.") : tr("Choose a status and press Update status to save it.", "స్థితిని ఎంచుకుని నవీకరణ బటన్ నొక్కండి.")}</small>
                       </div>
-                    </div>
+                    </div>}
 
                     {selectedResponder?.kind === "police" && !selected.policeConfirmed && (
                       <div
@@ -559,7 +596,7 @@ export function ControlRoomPage({
                           ))
                         )}
                       </div>
-                      <form className="chat-form" onSubmit={handleSendMessage}>
+                      {selected.status !== "resolved" ? <form className="chat-form" onSubmit={handleSendMessage}>
                         <label htmlFor="ctrl-chat-input" className="sr-only">
                           Reply to member
                         </label>
@@ -568,18 +605,18 @@ export function ControlRoomPage({
                           className="field-input"
                           type="text"
                           placeholder="Send guidance or reassurance to member…"
-                          disabled={selected.status === "resolved"}
+                          disabled={caseActionBusy}
                           value={chatText}
-                          onChange={(event) => setChatText(event.target.value)}
+                          onChange={(event) => { const value = event.target.value; setChatDrafts((previous) => ({ ...previous, [selected.id]: value })); }}
                         />
                         <button
                           type="submit"
                           className="button button-primary button-small"
-                          disabled={selected.status === "resolved" || !chatText.trim()}
+                          disabled={caseActionBusy || !chatText.trim()}
                         >
                           Send
                         </button>
-                      </form>
+                      </form> : <p className="case-closed-notice">{tr("Chat is closed for this resolved case.", "ముగిసిన ఈ కేసుకు చాట్ మూసివేయబడింది.")}</p>}
                     </div>
 
                     <div className="card panel">

@@ -7,8 +7,8 @@ import {
 } from "node:crypto";
 import { appendSetCookie, getCookie, hashSessionToken, normalizeEmail } from "./auth.mjs";
 
-const defaultRedirectUri = "http://127.0.0.1:5173/api/auth/google/callback";
-const defaultFrontendUrl = "http://127.0.0.1:5173/";
+const defaultRedirectUri = "http://127.0.0.1:3001/api/auth/google/callback";
+const defaultFrontendUrl = "http://127.0.0.1:3001/";
 let googleKeys;
 let googleKeysExpiresAt = 0;
 
@@ -34,16 +34,16 @@ export function setGoogleStateCookie(response, state, maxAge = 600) {
   );
 }
 
-export function startGoogleAuthorization(db) {
+export function startGoogleAuthorization(db, linkSessionHash = null) {
   const state = randomBytes(32).toString("base64url");
   const nonce = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
   db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").run(new Date().toISOString());
   db.prepare(`
-    INSERT INTO oauth_states (state_hash, nonce, code_verifier, expires_at)
-    VALUES (?, ?, ?, ?)
-  `).run(hashSessionToken(state), nonce, verifier, expiresAt);
+    INSERT INTO oauth_states (state_hash, nonce, code_verifier, expires_at, link_session_hash)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(hashSessionToken(state), nonce, verifier, expiresAt, linkSessionHash);
 
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const authorization = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -68,7 +68,7 @@ export async function completeGoogleAuthorization(db, request) {
   }
   const stateHash = hashSessionToken(queryState);
   const stateRecord = db.prepare(`
-    SELECT nonce, code_verifier FROM oauth_states
+    SELECT nonce, code_verifier, link_session_hash FROM oauth_states
     WHERE state_hash = ? AND expires_at > ?
   `).get(stateHash, new Date().toISOString());
   db.prepare("DELETE FROM oauth_states WHERE state_hash = ?").run(stateHash);
@@ -93,7 +93,8 @@ export async function completeGoogleAuthorization(db, request) {
   if (!tokenResponse.ok) throw new Error("Google rejected the authorization code.");
   const tokenBody = await tokenResponse.json();
   if (typeof tokenBody.id_token !== "string") throw new Error("Google did not return an identity token.");
-  return verifyGoogleIdentityToken(tokenBody.id_token, stateRecord.nonce);
+  const identity = await verifyGoogleIdentityToken(tokenBody.id_token, stateRecord.nonce);
+  return { ...identity, linkSessionHash: stateRecord.link_session_hash };
 }
 
 async function loadGoogleKeys(forceRefresh = false) {
@@ -161,5 +162,9 @@ async function verifyGoogleIdentityToken(token, expectedNonce) {
   ) {
     throw new Error("Google identity claims were invalid.");
   }
-  return normalizeEmail(claims.email);
+  return {
+    email: normalizeEmail(claims.email),
+    subject: claims.sub,
+    name: typeof claims.name === "string" ? claims.name.trim().slice(0, 80) : "",
+  };
 }

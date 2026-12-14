@@ -176,6 +176,14 @@ export function createDatabase(path) {
       at TEXT NOT NULL,
       FOREIGN KEY (case_id) REFERENCES cases(id)
     );
+    CREATE TABLE IF NOT EXISTS operator_case_reads (
+      operator_id TEXT NOT NULL,
+      case_id TEXT NOT NULL,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (operator_id, case_id),
+      FOREIGN KEY (operator_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (case_id) REFERENCES cases(id) ON DELETE CASCADE
+    );
     CREATE INDEX IF NOT EXISTS audit_case_time ON audit_log(case_id, at);
     CREATE TABLE IF NOT EXISTS case_messages (
       id TEXT PRIMARY KEY,
@@ -202,6 +210,12 @@ export function createDatabase(path) {
       expires_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS oauth_state_expiry ON oauth_states(expires_at);
+    CREATE TABLE IF NOT EXISTS google_identities (
+      subject TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS trusted_contacts (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -239,6 +253,7 @@ export function createDatabase(path) {
   ensureColumn(db, "users", "phone", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "users", "safe_word", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "users", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, "oauth_states", "link_session_hash", "TEXT");
 
   ensureColumn(db, "cases", "user_id", "TEXT");
   ensureColumn(db, "cases", "user_phone", "TEXT NOT NULL DEFAULT ''");
@@ -452,6 +467,13 @@ function requireCaseNotResolved(row) {
 function requireOperator(req, res, next) {
   if (req.user?.role !== "operator") {
     return res.status(403).json({ error: "Operator role is required for this action." });
+  }
+  return next();
+}
+
+function requireMember(req, res, next) {
+  if (req.user?.role !== "member") {
+    return res.status(403).json({ error: "Sign in with a user account to use personal safety features." });
   }
   return next();
 }
@@ -765,6 +787,15 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     return res.redirect(url);
   });
 
+  app.get("/api/auth/google/link", (req, res) => {
+    const user = getSessionUser(db, req);
+    if (!user || user.role !== "member") return res.status(403).json({ error: "Sign in with a user account before linking Google." });
+    if (!googleSignInEnabled()) return res.status(503).json({ error: "Google sign-in is not configured on this server." });
+    const { state, url } = startGoogleAuthorization(db, hashSessionToken(getCookie(req, "rescue_session")));
+    setGoogleStateCookie(res, state);
+    return res.redirect(url);
+  });
+
   app.get("/api/auth/google/callback", async (req, res) => {
     setGoogleStateCookie(res, "", 0);
     if (typeof req.query.error === "string") {
@@ -774,12 +805,35 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
       if (!googleSignInEnabled()) {
         return res.redirect(googleFrontendRedirect("google_unavailable"));
       }
-      const email = await completeGoogleAuthorization(db, req);
-      const user = db.prepare("SELECT id, email, name, role FROM users WHERE email = ?").get(email);
-      if (!user) return res.redirect(googleFrontendRedirect("google_account_unprovisioned"));
+      const identity = await completeGoogleAuthorization(db, req);
+      const linked = db.prepare(`SELECT users.id, users.email, users.name, users.role FROM google_identities
+        JOIN users ON users.id = google_identities.user_id WHERE google_identities.subject = ?`).get(identity.subject);
+      const emailAccount = db.prepare("SELECT id, email, name, role FROM users WHERE email = ?").get(identity.email);
+      if (emailAccount?.role === "operator" || linked?.role === "operator") return res.redirect(googleFrontendRedirect("google_member_only"));
+      let user = linked;
+      if (identity.linkSessionHash) {
+        const member = db.prepare(`SELECT users.id, users.email, users.name, users.role FROM sessions JOIN users ON users.id = sessions.user_id
+          WHERE sessions.token_hash = ? AND sessions.expires_at > ?`).get(identity.linkSessionHash, new Date().toISOString());
+        if (!member || member.role !== "member") return res.redirect(googleFrontendRedirect("google_link_expired"));
+        if ((linked && linked.id !== member.id) || (emailAccount && emailAccount.id !== member.id)) return res.redirect(googleFrontendRedirect("google_link_conflict"));
+        const otherIdentity = db.prepare("SELECT subject FROM google_identities WHERE user_id = ?").get(member.id);
+        if (otherIdentity && otherIdentity.subject !== identity.subject) return res.redirect(googleFrontendRedirect("google_link_conflict"));
+        db.prepare("INSERT OR IGNORE INTO google_identities (subject, user_id, created_at) VALUES (?, ?, ?)").run(identity.subject, member.id, new Date().toISOString());
+        user = member;
+      } else if (!user) {
+        if (emailAccount) return res.redirect(googleFrontendRedirect("google_link_required"));
+        user = await createUser(db, identity.email, randomBytes(32).toString("base64url"), { name: identity.name || identity.email.split("@")[0].slice(0, 80), role: "member" });
+        db.prepare("INSERT INTO google_identities (subject, user_id, created_at) VALUES (?, ?, ?)").run(identity.subject, user.id, new Date().toISOString());
+        recordAudit(db, null, user.name, "Account registered with Google (member)", user.id);
+      }
 
       const token = createSession(db, user.id, sessionDurationSeconds);
       setSessionCookie(res, token, sessionDurationSeconds);
+      if (identity.linkSessionHash) {
+        const destination = new URL(googleFrontendRedirect());
+        destination.searchParams.set("authNotice", "google_linked");
+        return res.redirect(destination.toString());
+      }
       return res.redirect(googleFrontendRedirect());
     } catch (error) {
       console.error("Google sign-in callback failed:", error instanceof Error ? error.message : "unknown error");
@@ -834,9 +888,10 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     if (typeof body.password !== "string" || body.password.length > 128) {
       fail(400, "Email or password is incorrect.");
     }
-    if (body.requiredRole !== undefined && body.requiredRole !== "operator") {
+    if (body.requiredRole !== undefined && body.requiredRole !== "operator" && body.requiredRole !== "member") {
       fail(400, "Unsupported sign-in type.");
     }
+    const requiredRole = body.requiredRole ?? "member";
     let email;
     try {
       email = normalizeEmail(body.email, { allowLocalOperator: true });
@@ -846,8 +901,11 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
     const passwordMatches = await verifyPassword(user, body.password);
     if (!passwordMatches) fail(401, "Email or password is incorrect.");
-    if (body.requiredRole === "operator" && user.role !== "operator") {
+    if (requiredRole === "operator" && user.role !== "operator") {
       fail(403, "This account does not have Control Room access.");
+    }
+    if (requiredRole === "member" && user.role !== "member") {
+      fail(403, "This sign-in is for users only. Control Room operators must use the Control Room sign-in.");
     }
 
     const token = createSession(db, user.id, sessionDurationSeconds);
@@ -981,6 +1039,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.json(updated);
   });
 
+  app.use("/api/contacts", requireMember);
   app.get("/api/contacts", (req, res) => {
     const rows = db.prepare(`
       SELECT * FROM trusted_contacts
@@ -1077,7 +1136,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.json(rows.map(serializeCheckIn));
   });
 
-  app.post("/api/check-ins", (req, res) => {
+  app.post("/api/check-ins", requireMember, (req, res) => {
     sweepExpiredCheckIns();
     if (db.prepare("SELECT 1 FROM check_ins WHERE user_id = ? AND status = 'active'").get(req.user.id)) {
       fail(409, "Finish your active Safe-Walk before starting another.");
@@ -1122,7 +1181,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.status(201).json(serializeCheckIn(row));
   });
 
-  app.post("/api/check-ins/:id/verify", rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: "Too many passcode attempts. Try again later." } }), (req, res) => {
+  app.post("/api/check-ins/:id/verify", requireMember, rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: true, legacyHeaders: false, message: { error: "Too many passcode attempts. Try again later." } }), (req, res) => {
     sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?").get(req.params.id, req.user.id);
     if (!row) fail(404, "Journey not found.");
@@ -1141,7 +1200,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.json(serializeCheckIn(db.prepare("SELECT * FROM check_ins WHERE id = ?").get(row.id)));
   });
 
-  app.post("/api/check-ins/:id/extend", (req, res) => {
+  app.post("/api/check-ins/:id/extend", requireMember, (req, res) => {
     sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?")
       .get(req.params.id, req.user.id);
@@ -1166,7 +1225,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.json(serializeCheckIn(updated));
   });
 
-  app.post("/api/check-ins/:id/complete", (req, res) => {
+  app.post("/api/check-ins/:id/complete", requireMember, (req, res) => {
     sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?")
       .get(req.params.id, req.user.id);
@@ -1185,7 +1244,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.json(serializeCheckIn(updated));
   });
 
-  app.post("/api/check-ins/:id/escalate", (req, res) => {
+  app.post("/api/check-ins/:id/escalate", requireMember, (req, res) => {
     sweepExpiredCheckIns();
     const row = db.prepare("SELECT * FROM check_ins WHERE id = ? AND user_id = ?")
       .get(req.params.id, req.user.id);
@@ -1221,12 +1280,22 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
   app.get("/api/cases", (req, res) => {
     sweepExpiredCheckIns();
     const rows = req.user.role === "operator"
-      ? db.prepare("SELECT * FROM cases ORDER BY created_at DESC").all()
+      ? db.prepare(`SELECT cases.*, NOT EXISTS (
+          SELECT 1 FROM operator_case_reads r WHERE r.case_id = cases.id AND r.operator_id = ?
+        ) AS is_unread FROM cases ORDER BY cases.created_at DESC`).all(req.user.id)
       : db.prepare("SELECT * FROM cases WHERE user_id = ? AND status != 'resolved' ORDER BY created_at DESC").all(req.user.id);
-    res.json(rows.map((row) => serializeCase(db, row)));
+    res.json(rows.map((row) => ({ ...serializeCase(db, row), ...(req.user.role === "operator" ? { isUnread: Boolean(row.is_unread) } : {}) })));
   });
 
-  app.post("/api/cases", (req, res) => {
+  app.post("/api/cases/:id/read", requireOperator, (req, res) => {
+    const row = readCaseRow(db, req.params.id);
+    const result = db.prepare("INSERT OR IGNORE INTO operator_case_reads (operator_id, case_id, read_at) VALUES (?, ?, ?)")
+      .run(req.user.id, row.id, new Date().toISOString());
+    if (result.changes) publishWorkspace(req.user.id, "case-read", false);
+    res.json({ caseId: row.id, isUnread: false });
+  });
+
+  app.post("/api/cases", requireMember, (req, res) => {
     const body = requireRecord(req.body);
     const userRow = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
     if (!userRow) fail(404, "User not found.");
@@ -1235,7 +1304,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
     res.status(201).json(created);
   });
 
-  app.patch("/api/cases/:id/telemetry", (req, res) => {
+  app.patch("/api/cases/:id/telemetry", requireMember, (req, res) => {
     const row = readCaseRow(db, req.params.id);
     if (row.user_id !== req.user.id) {
       fail(403, "Only the case owner can update live telemetry.");
@@ -1575,6 +1644,8 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const googleEnvFile = resolve(root, "..", ".env.google");
+  if (existsSync(googleEnvFile)) process.loadEnvFile(googleEnvFile);
   const { app, db, stopBackgroundJobs } = createApp({ databasePath, enableBackgroundJobs: true });
   const server = app.listen(port, "127.0.0.1", () => {
     console.log(`RESCUE API listening on http://127.0.0.1:${port}`);
