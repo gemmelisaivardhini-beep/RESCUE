@@ -1,6 +1,6 @@
-# RESCUE Alert local demo
+# RESCUE Alert
 
-This React + TypeScript frontend connects to a local Express API backed by SQLite. Members can register and sign in; operator accounts must be provisioned locally by an administrator. Cases, trusted-contact snapshots, Safe-Walk check-ins, responder profiles, chat messages, audit events, accounts, and sessions persist on the machine running the demo.
+This React + TypeScript app connects to an Express API backed by SQLite and can run locally or as a single-instance Render demo. Members can register and sign in; operator accounts must be provisioned by an administrator. Cases, trusted-contact snapshots, Safe-Walk check-ins, responder profiles, chat messages, audit events, accounts, and sessions persist on the server instance.
 
 The member dashboard supports a 3-tap RESCUE Alert trigger (default, within 3 seconds) or an optional 5-tap trigger (within 5 seconds), haptic feedback when the browser supports it, and a 3-second cancellation window. Phone power-button presses cannot be detected by this browser app. Alert cases appear in the local RESCUE Control Room and can be acknowledged and discussed using the local app.
 
@@ -15,7 +15,7 @@ The Safe Journey screen offers a manual call button for the user-provided Contro
 
 ## Run locally
 
-Open two terminals in this folder:
+For local development, open two terminals in this folder:
 
 ```powershell
 npm run dev:api
@@ -25,7 +25,9 @@ npm run dev:api
 npm run dev
 ```
 
-Open the Vite URL shown in the second terminal. The Vite server proxies `/api` requests to `http://127.0.0.1:3001`. The SQLite file is created at `server/data/rescue-demo.sqlite`.
+Open the Vite URL shown in the second terminal. The Vite server runs at `http://127.0.0.1:5174` and proxies `/api` requests to `http://127.0.0.1:3001`. The SQLite file is created at `server/data/rescue-demo.sqlite`.
+
+Firebase Google sign-in is optional locally. Copy `.env.example` to `.env` and fill in the Firebase values described in [Firebase Google sign-in](#firebase-google-sign-in). The API loads `.env`, and Vite loads the `VITE_` values when it starts.
 
 To generate the browser HTML, CSS, and JavaScript, run `npm run build`. The files are written to `dist/`; run `npm start` and open `http://127.0.0.1:3001` to serve them with the API. They cannot provide accounts, history, or live updates on their own without the server.
 
@@ -51,22 +53,24 @@ Sign in to the Control Room as an operator, open **Responders**, and add the per
 
 In **Cases**, acknowledge the alert and select the approved support member. A contact-only person can be called manually but cannot sign in or accept an assignment in the app. To enable those features, provision an operator account using the instructions above and link it to the person's profile. The assigned person can then sign in and choose **Accept My Assignment**. Reassignment clears the prior acceptance. All operator accounts can view and coordinate all cases, including cases assigned to someone else. Assignment does not automatically call, email, text, or otherwise notify anyone; a logged-in operator must monitor the queue. Earlier preloaded example responders are hidden and cannot be assigned, but existing database records are not deleted.
 
-## Configure Google sign-in
+## Firebase Google sign-in
 
-In your Google OAuth 2.0 Web client, add this authorized redirect URI in Google Cloud Console:
+The member sign-in uses Firebase Authentication's Google provider. The server verifies Firebase ID tokens and then issues RESCUE's own HttpOnly session cookie. Operator accounts continue to use their provisioned email/password login. Existing password members can link Google from Settings after signing in; the verified Google email must match the RESCUE account email.
 
-```text
-http://127.0.0.1:3001/api/auth/google/callback
-```
+1. In the Firebase Console, select your project, add a Web app, and enable **Authentication → Sign-in method → Google**.
+2. Add your local development host and deployed Render host to **Authentication → Settings → Authorized domains**.
+3. Copy the Web app's `apiKey`, `authDomain`, `projectId`, and `appId` into the matching `VITE_FIREBASE_*` environment variables.
+4. Create a Firebase service-account key for the server. Set `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` only in the API server's environment. The private key never belongs in a `VITE_` variable, source code, or a committed file. For local development, put these values in the ignored `.env` file. Restrict the public Web API key to the required local and deployed website referrers in Google Cloud Console.
 
-From the project folder, run this local setup script. It prompts for the client ID and a hidden client secret and writes them to the Git-ignored `.env.google` file. Do not post the secret in chat or commit the file.
+`FIREBASE_PROJECT_ID` and `VITE_FIREBASE_PROJECT_ID` must refer to the same project. The Firebase Web API key and app ID are client configuration, not server credentials. Firebase Google sign-in is disabled unless both the web and server configuration are present.
 
-```powershell
-& .\scripts\configure-google.ps1
-npm start
-```
+## Host the demo on Render
 
-Restart the server after setup and open `http://127.0.0.1:3001`. The user sign-in offers Google and creates a member account the first time a new Google identity signs in. An existing password user must sign in normally and choose **Link Google account** in Settings; accounts are never linked just because their emails match. Control Room operators use their separate password sign-in. The flow uses OAuth state, PKCE, nonce, signed ID tokens, and Google's stable subject identifier. For the Vite development server, register `http://127.0.0.1:5173/api/auth/google/callback` as an additional redirect and set `GOOGLE_REDIRECT_URI` and `RESCUE_FRONTEND_URL` to the Vite URLs before starting the API.
+The checked-in `render.yaml` prepares a single Node web service: Render builds the frontend, serves it from Express, and mounts a persistent disk for SQLite. Deploy it from Render's **Blueprint** flow and provide the Firebase environment values when prompted. The blueprint defaults to Render's Oregon region; change `region` to an appropriate location before creating the service because Render does not let you change a service's region later. A paid web-service plan is required for the persistent disk. Render supplies the HTTPS URL; add that hostname to Firebase's authorized domains.
+
+The SQLite disk is intended for a single service instance and does not provide database encryption, managed backups, or horizontal scaling. Do not scale this service to multiple instances. This deployment does **not** make RESCUE suitable for real emergency response or sensitive personal data. A real production system needs a reviewed security/privacy design, a managed database with backups and encryption, reliable operational monitoring, verified emergency-service integrations, and tested incident procedures before collecting real data.
+
+To deploy updates, push the code to the connected repository. Render runs `npm ci && npm run build`, then `npm start`; the server binds to Render's assigned port and listens on the public service interface. Check `/api/health` after deploy.
 
 Run the API tests with `npm run test:api` and build/type-check the frontend with `npm run build`.
 

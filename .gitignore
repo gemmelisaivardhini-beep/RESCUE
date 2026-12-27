@@ -2,4 +2,6 @@ node_modules/
 dist/
 *.tsbuildinfo
 server/data/
+.env*
+!.env.example
 .env.google

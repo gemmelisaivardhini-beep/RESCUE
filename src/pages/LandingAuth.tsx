@@ -1,17 +1,18 @@
 import { useEffect, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
+import { signInWithGoogle } from "../firebase";
 import type { AuthUser, ResourcesPayload } from "../types";
 import { ResourcesPage } from "./ResourcesPage";
 import { LanguageSelector, useLanguage } from "../language";
 import { consumeLandingView, rememberLandingView, type MemberLandingView } from "../utils/landingIntent";
 
 export function LandingAuth({
-  googleEnabled,
+  firebaseEnabled,
   initialNotice,
   onAuthenticated,
 }: {
-  googleEnabled: boolean;
+  firebaseEnabled: boolean;
   initialNotice: string;
   onAuthenticated: (user: AuthUser, requestedView?: MemberLandingView) => void;
 }) {
@@ -95,6 +96,20 @@ export function LandingAuth({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setError("");
+    setLoading(true);
+    try {
+      const idToken = await signInWithGoogle();
+      const result = await rescueApi.firebaseLogin(idToken);
+      onAuthenticated(result.user, requestedView);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {
       setLoading(false);
     }
@@ -266,17 +281,15 @@ export function LandingAuth({
                     <button
                       type="button"
                       className="google-signin-button"
-                      onClick={() => {
-                        if (googleEnabled) window.location.assign("/api/auth/google");
-                        else setError(tr("Google sign-in is not configured yet. Use email sign-in or ask the administrator to finish Google setup.", "Google సైన్ ఇన్ ఇంకా సెటప్ చేయలేదు. ఇమెయిల్‌తో సైన్ ఇన్ చేయండి లేదా సెటప్ కోసం నిర్వాహకుడిని అడగండి."));
-                      }}
+                      disabled={!firebaseEnabled || loading}
+                      onClick={() => void handleGoogleSignIn()}
                     >
                       <span className="google-letter" aria-hidden="true">
                         G
                       </span>
                       {tr("Continue with Google", "Google తో కొనసాగించండి")}
                     </button>
-                    {!googleEnabled && <small>{tr("Google sign-in is not configured yet. Ask the administrator to finish setup.", "Google సైన్ ఇన్ ఇంకా కాన్ఫిగర్ చేయలేదు. సెటప్ పూర్తి చేయడానికి నిర్వాహకుడిని అడగండి.")}</small>}
+                    {!firebaseEnabled && <small>{tr("Firebase Google sign-in is not configured yet. Ask the administrator to finish setup.", "Firebase Google సైన్ ఇన్ ఇంకా కాన్ఫిగర్ చేయలేదు. సెటప్ పూర్తి చేయడానికి నిర్వాహకుడిని అడగండి.")}</small>}
                     <div className="auth-divider">
                       <span>or continue with email</span>
                     </div>

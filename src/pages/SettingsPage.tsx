@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
+import { signInWithGoogle } from "../firebase";
 import type {
   PrivacyConsents,
   ProfileDangerLevel,
@@ -10,12 +11,12 @@ import type {
 
 export function SettingsPage({
   profile,
-  googleEnabled,
+  firebaseEnabled,
   onProfileSaved,
   onToast,
 }: {
   profile: UserProfile | null;
-  googleEnabled: boolean;
+  firebaseEnabled: boolean;
   onProfileSaved: (updated: UserProfile) => void;
   onToast: (msg: string) => void;
 }) {
@@ -31,6 +32,7 @@ export function SettingsPage({
     profile?.consents ?? { shareLocation: false, captureAudio: false, capturePhoto: false },
   );
   const [saving, setSaving] = useState(false);
+  const [linkingGoogle, setLinkingGoogle] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [updatedElsewhere, setUpdatedElsewhere] = useState(false);
   const lastAppliedProfile = useRef<UserProfile | null>(null);
@@ -79,6 +81,19 @@ export function SettingsPage({
     }
   }
 
+  async function handleLinkGoogle() {
+    setLinkingGoogle(true);
+    try {
+      const idToken = await signInWithGoogle();
+      await rescueApi.linkFirebase(idToken);
+      onToast("Google sign-in linked to this account.");
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : "Could not link Google sign-in.");
+    } finally {
+      setLinkingGoogle(false);
+    }
+  }
+
   return (
     <div>
       <div className="page-heading">
@@ -94,7 +109,7 @@ export function SettingsPage({
         </div>
       </div>
 
-      {profile?.role === "member" && <section className="card panel" style={{ marginBottom: 16 }}><h2 style={{ margin: 0, fontSize: 18 }}>Google account</h2><p>Link Google to sign in to this existing user account.</p>{!googleEnabled ? <p>Google sign-in is not configured on this server yet.</p> : dirty ? <p>Save your settings before linking Google.</p> : <a className="button button-small" href="/api/auth/google/link">Link Google account</a>}</section>}
+      {profile?.role === "member" && <section className="card panel" style={{ marginBottom: 16 }}><h2 style={{ margin: 0, fontSize: 18 }}>Google account</h2><p>Link a verified Google account to sign in to this existing user account.</p>{!firebaseEnabled ? <p>Firebase Google sign-in is not configured yet.</p> : dirty ? <p>Save your settings before linking Google.</p> : <button type="button" className="button button-small" disabled={linkingGoogle} onClick={() => void handleLinkGoogle()}>{linkingGoogle ? "Linking…" : "Link Google account"}</button>}</section>}
       {updatedElsewhere && <p role="status">Your saved profile changed in another session. Your unsaved edits are kept; saving will apply the values shown here.</p>}
       <form onSubmit={handleSave} onChange={() => setDirty(true)} className="two-col-grid">
         <div style={{ display: "grid", gap: 16 }}>

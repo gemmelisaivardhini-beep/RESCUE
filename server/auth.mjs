@@ -58,6 +58,10 @@ export async function createUser(db, emailValue, password, options = {}) {
   if (typeof password !== "string" || password.length < 8 || password.length > 128) {
     throw new Error("Password must be between 8 and 128 characters.");
   }
+  const firebaseUid = options.firebaseUid ?? null;
+  if (firebaseUid !== null && (typeof firebaseUid !== "string" || !firebaseUid || firebaseUid.length > 128)) {
+    throw new Error("Firebase user ID is invalid.");
+  }
   const id = randomBytes(16).toString("hex");
   const salt = randomBytes(16);
   const hash = await scrypt(password, salt, passwordLength, scryptOptions);
@@ -65,9 +69,9 @@ export async function createUser(db, emailValue, password, options = {}) {
   try {
     db.prepare(`
       INSERT INTO users (
-        id, email, password_salt, password_hash, name, role, phone, safe_word, settings_json, created_at
+        id, email, password_salt, password_hash, name, role, phone, safe_word, settings_json, created_at, firebase_uid
       )
-      VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
     `).run(
       id,
       email,
@@ -77,10 +81,11 @@ export async function createUser(db, emailValue, password, options = {}) {
       role,
       JSON.stringify(DEFAULT_USER_SETTINGS),
       createdAt,
+      firebaseUid,
     );
   } catch (error) {
-    if (error?.code === "ERR_SQLITE_ERROR" && /UNIQUE constraint failed: users\.email/.test(error.message)) {
-      throw new Error("An account with this email already exists.");
+    if (error?.code === "ERR_SQLITE_ERROR" && /UNIQUE constraint failed: users\.(email|firebase_uid)/.test(error.message)) {
+      throw new Error("An account with this email or Firebase identity already exists.");
     }
     throw error;
   }

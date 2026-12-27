@@ -14,8 +14,24 @@ const testContexts = new Map();
 const testEmail = "operator@example.test";
 const testPassword = "A-secure-test-password!";
 
-async function startTestServer(t, { authenticate = true, role = "operator", name = "Jordan Operator", enableBackgroundJobs = false, voiceConfig, voiceClient } = {}) {
-  const { app, db, stopBackgroundJobs, callDueJourneys } = createApp({ databasePath: ":memory:", enableBackgroundJobs, voiceConfig, voiceClient });
+async function startTestServer(t, {
+  authenticate = true,
+  role = "operator",
+  name = "Jordan Operator",
+  enableBackgroundJobs = false,
+  voiceConfig,
+  voiceClient,
+  firebaseAuthEnabled,
+  firebaseTokenVerifier,
+} = {}) {
+  const { app, db, stopBackgroundJobs, callDueJourneys } = createApp({
+    databasePath: ":memory:",
+    enableBackgroundJobs,
+    voiceConfig,
+    voiceClient,
+    firebaseAuthEnabled,
+    firebaseTokenVerifier,
+  });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
@@ -55,6 +71,19 @@ async function jsonRequest(base, path, { method = "GET", body, authenticated = t
   return { response, data: await response.json() };
 }
 
+test("accepts the configured local Vite origin and rejects unrelated origins", async (t) => {
+  const base = await startTestServer(t, { authenticate: false });
+  const accepted = await fetch(`${base}/api/health`, {
+    headers: { origin: "http://127.0.0.1:5174" },
+  });
+  assert.equal(accepted.status, 200);
+
+  const rejected = await fetch(`${base}/api/health`, {
+    headers: { origin: "https://attacker.example" },
+  });
+  assert.equal(rejected.status, 403);
+});
+
 test("Google OAuth validates state, PKCE exchange, and signed identity for provisioned users", async (t) => {
   const savedConfig = {
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
@@ -75,13 +104,13 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
 
   const email = "google-user@example.test";
   const password = "Google-test-password!";
-  const base = await startTestServer(t, { authenticate: false });
+  const base = await startTestServer(t, { authenticate: false, firebaseAuthEnabled: false });
   const { db } = testContexts.get(base);
   await createUser(db, "google-operator@example.test", password, { name: "Google Operator", role: "operator" });
   const existingMember = await createUser(db, "existing@example.test", password, { name: "Existing Member", role: "member" });
 
   const providers = await jsonRequest(base, "/api/auth/providers", { authenticated: false });
-  assert.deepEqual(providers.data, { googleEnabled: true });
+  assert.deepEqual(providers.data, { googleEnabled: true, firebaseEnabled: false });
 
   const originalFetch = globalThis.fetch;
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -215,6 +244,157 @@ test("Google OAuth validates state, PKCE exchange, and signed identity for provi
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("Firebase Google sign-in provisions verified members, rejects collisions, and creates app sessions", async (t) => {
+  const identities = new Map([
+    ["verified-google-token", {
+      uid: "firebase-member-uid",
+      email: "firebase-member@example.test",
+      name: "Firebase Member",
+      emailVerified: true,
+      provider: "google.com",
+    }],
+    ["unverified-google-token", {
+      uid: "unverified-uid",
+      email: "unverified@example.test",
+      name: "Unverified",
+      emailVerified: false,
+      provider: "google.com",
+    }],
+    ["password-provider-token", {
+      uid: "password-uid",
+      email: "password@example.test",
+      name: "Password User",
+      emailVerified: true,
+      provider: "password",
+    }],
+    ["duplicate-email-token", {
+      uid: "duplicate-email-uid",
+      email: "firebase-member@example.test",
+      name: "Different Google User",
+      emailVerified: true,
+      provider: "google.com",
+    }],
+  ]);
+  const base = await startTestServer(t, {
+    authenticate: false,
+    firebaseAuthEnabled: true,
+    firebaseTokenVerifier: async (token) => {
+      const identity = identities.get(token);
+      if (!identity) throw Object.assign(new Error("Invalid test token."), { code: "auth/invalid-id-token" });
+      return identity;
+    },
+  });
+
+  const disabledConfig = await jsonRequest(base, "/api/auth/providers", { authenticated: false });
+  assert.equal(disabledConfig.data.firebaseEnabled, true);
+
+  const invalidToken = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "invalid-token" },
+  });
+  assert.equal(invalidToken.response.status, 401);
+
+  const unverified = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "unverified-google-token" },
+  });
+  assert.equal(unverified.response.status, 401);
+
+  const nonGoogle = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "password-provider-token" },
+  });
+  assert.equal(nonGoogle.response.status, 401);
+
+  const registered = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "verified-google-token" },
+  });
+  assert.equal(registered.response.status, 201);
+  assert.equal(registered.data.user.email, "firebase-member@example.test");
+  assert.equal(registered.data.user.role, "member");
+  const cookie = registered.response.headers.get("set-cookie").split(";")[0];
+
+  const session = await jsonRequest(base, "/api/auth/session", { authenticated: false, cookie });
+  assert.equal(session.data.authenticated, true);
+  assert.equal(session.data.user.id, registered.data.user.id);
+
+  const repeatedLogin = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "verified-google-token" },
+  });
+  assert.equal(repeatedLogin.response.status, 200);
+  assert.equal(repeatedLogin.data.user.id, registered.data.user.id);
+
+  const duplicateEmail = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "duplicate-email-token" },
+  });
+  assert.equal(duplicateEmail.response.status, 409);
+});
+
+test("Firebase Google can be linked only to the signed-in matching member account", async (t) => {
+  const identity = {
+    uid: "firebase-existing-member",
+    email: "existing-member@example.test",
+    name: "Existing Member",
+    emailVerified: true,
+    provider: "google.com",
+  };
+  const base = await startTestServer(t, {
+    authenticate: false,
+    firebaseAuthEnabled: true,
+    firebaseTokenVerifier: async (token) =>
+      token === "wrong-email-token" ? { ...identity, email: "other@example.test" } : identity,
+  });
+  const { db } = testContexts.get(base);
+  const existing = await createUser(db, identity.email, testPassword, { name: identity.name });
+  const login = await jsonRequest(base, "/api/auth/login", {
+    method: "POST",
+    authenticated: false,
+    body: { email: identity.email, password: testPassword, requiredRole: "member" },
+  });
+  assert.equal(login.response.status, 200);
+  const cookie = login.response.headers.get("set-cookie").split(";")[0];
+
+  const linked = await jsonRequest(base, "/api/auth/firebase/link", {
+    method: "POST",
+    authenticated: false,
+    cookie,
+    body: { idToken: "verified-google-token" },
+  });
+  assert.equal(linked.response.status, 200);
+  assert.equal(linked.data.linked, true);
+  const firebaseLogin = await jsonRequest(base, "/api/auth/firebase", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "verified-google-token" },
+  });
+  assert.equal(firebaseLogin.response.status, 200);
+  assert.equal(firebaseLogin.data.user.id, existing.id);
+
+  const wrongEmail = await jsonRequest(base, "/api/auth/firebase/link", {
+    method: "POST",
+    authenticated: false,
+    cookie,
+    body: { idToken: "wrong-email-token" },
+  });
+  assert.equal(wrongEmail.response.status, 409);
+
+  const otherIdentity = await jsonRequest(base, "/api/auth/firebase/link", {
+    method: "POST",
+    authenticated: false,
+    body: { idToken: "verified-google-token" },
+  });
+  assert.equal(otherIdentity.response.status, 403);
 });
 
 test("supports self-service registration, login, session info, and logout revocation", async (t) => {

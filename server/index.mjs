@@ -27,6 +27,7 @@ import {
   startGoogleAuthorization,
 } from "./google-oauth.mjs";
 import { WOMEN_SAFETY_RESOURCES } from "./resources.mjs";
+import { isFirebaseAdminConfigured, verifyFirebaseGoogleToken } from "./firebase-auth.mjs";
 import { createVoiceService, readVoiceConfig } from "./voice.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -135,6 +136,7 @@ export function createDatabase(path) {
       password_hash TEXT NOT NULL,
       name TEXT NOT NULL DEFAULT 'RESCUE Member',
       role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'operator')),
+      firebase_uid TEXT,
       phone TEXT NOT NULL DEFAULT '',
       safe_word TEXT NOT NULL DEFAULT '',
       settings_json TEXT NOT NULL DEFAULT '{}',
@@ -253,6 +255,8 @@ export function createDatabase(path) {
   ensureColumn(db, "users", "phone", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "users", "safe_word", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "users", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, "users", "firebase_uid", "TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL");
   ensureColumn(db, "oauth_states", "link_session_hash", "TEXT");
 
   ensureColumn(db, "cases", "user_id", "TEXT");
@@ -683,7 +687,12 @@ function expireDueCheckIns(db, now = new Date()) {
 
 function isAllowedOrigin(origin, req) {
   if (!origin) return true;
-  const allowed = new Set(["http://127.0.0.1:5173", "http://localhost:5173"]);
+  const allowed = new Set([
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:5174",
+    "http://localhost:5174",
+  ]);
   if (process.env.RESCUE_FRONTEND_URL) {
     try {
       allowed.add(new URL(process.env.RESCUE_FRONTEND_URL).origin);
@@ -703,7 +712,14 @@ function isAllowedOrigin(origin, req) {
   return false;
 }
 
-export function createApp({ databasePath: path = ":memory:", enableBackgroundJobs = false, voiceConfig = readVoiceConfig(), voiceClient } = {}) {
+export function createApp({
+  databasePath: path = ":memory:",
+  enableBackgroundJobs = false,
+  voiceConfig = readVoiceConfig(),
+  voiceClient,
+  firebaseAuthEnabled = isFirebaseAdminConfigured(),
+  firebaseTokenVerifier = verifyFirebaseGoogleToken,
+} = {}) {
   const db = createDatabase(path);
   const app = express();
   const realtime = createRealtimeHub(db);
@@ -737,6 +753,19 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
       directives: {
         ...helmet.contentSecurityPolicy.getDefaultDirectives(),
         "img-src": ["'self'", "data:"],
+        "connect-src": [
+          "'self'",
+          "https://identitytoolkit.googleapis.com",
+          "https://securetoken.googleapis.com",
+          "https://www.googleapis.com",
+        ],
+        "frame-src": [
+          "'self'",
+          ...(process.env.VITE_FIREBASE_AUTH_DOMAIN
+            && /^[a-z0-9.-]+$/i.test(process.env.VITE_FIREBASE_AUTH_DOMAIN)
+            ? [`https://${process.env.VITE_FIREBASE_AUTH_DOMAIN}`]
+            : []),
+        ],
       },
     },
   }));
@@ -775,7 +804,7 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
   });
 
   app.get("/api/auth/providers", (_req, res) => {
-    res.json({ googleEnabled: googleSignInEnabled() });
+    res.json({ googleEnabled: googleSignInEnabled(), firebaseEnabled: firebaseAuthEnabled });
   });
 
   app.get("/api/auth/google", (_req, res) => {
@@ -920,6 +949,114 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
         role: user.role,
       },
     });
+  });
+
+  async function readFirebaseIdentity(req) {
+    const body = requireRecord(req.body);
+    const idToken = requireString(body.idToken, "idToken", 10_000);
+    let identity;
+    try {
+      identity = await firebaseTokenVerifier(idToken);
+    } catch (error) {
+      if (
+        error
+        && typeof error === "object"
+        && ["auth/argument-error", "auth/id-token-expired", "auth/invalid-id-token"].includes(error.code)
+      ) {
+        fail(401, "Google sign-in could not be verified. Please try again.");
+      }
+      throw error;
+    }
+    if (
+      !identity
+      || identity.provider !== "google.com"
+      || identity.emailVerified !== true
+      || typeof identity.uid !== "string"
+      || !identity.uid
+      || identity.uid.length > 128
+    ) {
+      fail(401, "A verified Google account is required.");
+    }
+    let email;
+    try {
+      email = normalizeEmail(identity.email);
+    } catch {
+      fail(401, "Google did not provide a valid verified email address.");
+    }
+    const name = typeof identity.name === "string" && identity.name.trim()
+      ? identity.name.trim().slice(0, 80)
+      : email.split("@")[0].slice(0, 80);
+    return { uid: identity.uid, email, name };
+  }
+
+  app.post("/api/auth/firebase", rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many Google sign-in attempts. Try again later." },
+  }), async (req, res) => {
+    if (!firebaseAuthEnabled) fail(503, "Firebase Google sign-in is not configured on this server.");
+    const identity = await readFirebaseIdentity(req);
+    let user = db.prepare("SELECT id, email, name, role FROM users WHERE firebase_uid = ?").get(identity.uid);
+    let created = false;
+    if (!user) {
+      const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(identity.email);
+      if (existing) {
+        fail(409, "This email already has a RESCUE account. Sign in with its password, then link Google in Settings.");
+      }
+      try {
+        user = await createUser(db, identity.email, randomBytes(32).toString("base64url"), {
+          name: identity.name,
+          role: "member",
+          firebaseUid: identity.uid,
+        });
+        created = true;
+      } catch (error) {
+        const linked = db.prepare("SELECT id, email, name, role FROM users WHERE firebase_uid = ?").get(identity.uid);
+        if (!linked) {
+          if (error instanceof Error && /already exists/i.test(error.message)) {
+            fail(409, "This email already has a RESCUE account. Sign in with its password, then link Google in Settings.");
+          }
+          throw error;
+        }
+        user = linked;
+      }
+    }
+    if (user.role !== "member") fail(403, "Google sign-in is for member accounts only.");
+    if (created) recordAudit(db, null, user.name, "Account registered with Firebase Google (member)", user.id);
+    const token = createSession(db, user.id, sessionDurationSeconds);
+    setSessionCookie(res, token, sessionDurationSeconds);
+    res.status(created ? 201 : 200).json({
+      authenticated: true,
+      user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    });
+  });
+
+  app.post("/api/auth/firebase/link", rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many Google account-linking attempts. Try again later." },
+  }), async (req, res) => {
+    if (!firebaseAuthEnabled) fail(503, "Firebase Google sign-in is not configured on this server.");
+    const user = getSessionUser(db, req);
+    if (!user || user.role !== "member") fail(403, "Sign in with a member account before linking Google.");
+    const identity = await readFirebaseIdentity(req);
+    if (identity.email !== user.email) {
+      fail(409, "Sign in with a verified Google account that uses the same email address as this RESCUE account.");
+    }
+    const linkedIdentity = db.prepare("SELECT id FROM users WHERE firebase_uid = ?").get(identity.uid);
+    if (linkedIdentity && linkedIdentity.id !== user.id) {
+      fail(409, "This Google account is already linked to another RESCUE account.");
+    }
+    const current = db.prepare("SELECT firebase_uid FROM users WHERE id = ?").get(user.id);
+    if (current.firebase_uid && current.firebase_uid !== identity.uid) {
+      fail(409, "A different Google account is already linked to this RESCUE account.");
+    }
+    db.prepare("UPDATE users SET firebase_uid = ? WHERE id = ?").run(identity.uid, user.id);
+    res.json({ linked: true });
   });
 
   app.post("/api/auth/logout", (req, res) => {
@@ -1644,11 +1781,14 @@ export function createApp({ databasePath: path = ":memory:", enableBackgroundJob
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const localEnvFile = resolve(root, "..", ".env");
+  if (existsSync(localEnvFile)) process.loadEnvFile(localEnvFile);
   const googleEnvFile = resolve(root, "..", ".env.google");
   if (existsSync(googleEnvFile)) process.loadEnvFile(googleEnvFile);
   const { app, db, stopBackgroundJobs } = createApp({ databasePath, enableBackgroundJobs: true });
-  const server = app.listen(port, "127.0.0.1", () => {
-    console.log(`RESCUE API listening on http://127.0.0.1:${port}`);
+  const host = process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
+  const server = app.listen(port, host, () => {
+    console.log(`RESCUE API listening on ${host}:${port}`);
     console.log(`SQLite database: ${databasePath}`);
   });
   const shutdown = () => {

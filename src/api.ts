@@ -42,7 +42,17 @@ export const rescueApi = {
       "/api/auth/session",
     ),
 
-  authProviders: () => request<{ googleEnabled: boolean }>("/api/auth/providers"),
+  authProviders: () =>
+    request<{ googleEnabled: boolean; firebaseEnabled: boolean }>("/api/auth/providers"),
+
+  firebaseLogin: (idToken: string) =>
+    request<{ authenticated: true; user: AuthUser }>(
+      "/api/auth/firebase",
+      json("POST", { idToken }),
+    ),
+
+  linkFirebase: (idToken: string) =>
+    request<{ linked: true }>("/api/auth/firebase/link", json("POST", { idToken })),
 
   register: (body: { name: string; email: string; password: string; role?: UserRole }) =>
     request<{ authenticated: true; user: AuthUser }>("/api/auth/register", json("POST", body)),

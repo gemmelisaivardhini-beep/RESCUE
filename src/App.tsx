@@ -11,6 +11,7 @@ import { ResourcesPage } from "./pages/ResourcesPage";
 import { SafeWalkPage } from "./pages/SafeWalkPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TrustedCirclePage } from "./pages/TrustedCirclePage";
+import { firebaseClientConfigured } from "./firebase";
 import type {
   AuthUser,
   CheckIn,
@@ -49,7 +50,7 @@ export default function App() {
   const controlRoomEntry = window.location.pathname.replace(/\/$/, "") === "/control-room";
   const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
   const [authNotice, setAuthNotice] = useState("");
-  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [firebaseEnabled, setFirebaseEnabled] = useState(false);
 
   const [view, setView] = useState<View>("dashboard");
   const [toast, setToast] = useState("");
@@ -113,7 +114,7 @@ export default function App() {
     Promise.all([rescueApi.session(), rescueApi.authProviders()])
       .then(([session, providers]) => {
         if (cancelled) return;
-        setGoogleEnabled(providers.googleEnabled);
+        setFirebaseEnabled(providers.firebaseEnabled && firebaseClientConfigured);
         if (session.authenticated) {
           if (linkedGoogle) setToast("Google account linked successfully.");
           else if (authError && authErrorMessages[authError]) setToast(authErrorMessages[authError]);
@@ -465,7 +466,7 @@ export default function App() {
     }
     return (
       <LandingAuth
-        googleEnabled={googleEnabled}
+        firebaseEnabled={firebaseEnabled}
         initialNotice={authNotice}
         onAuthenticated={(user, requestedView) => {
           setAuthNotice("");
@@ -725,7 +726,7 @@ export default function App() {
           {effectiveView === "settings" && (
             <SettingsPage
               profile={profile}
-              googleEnabled={googleEnabled}
+              firebaseEnabled={firebaseEnabled}
               onProfileSaved={(updated) => {
                 setProfile(updated);
                 setSilent(updated.silentAlert);
