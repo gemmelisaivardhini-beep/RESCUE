@@ -2,6 +2,7 @@ services:
   - type: web
     name: rescue-web
     runtime: node
+    region: singapore
     plan: 0.5c-512mb
     numInstances: 1
     buildCommand: npm ci && npm run build
