@@ -4,7 +4,6 @@ import type {
   AuthUser,
   CheckIn,
   DangerLevel,
-  OperatorAccount,
   RescueCase,
   ResourcesPayload,
   Responder,
@@ -12,6 +11,12 @@ import type {
   UserProfile,
   UserRole,
 } from "./types";
+
+type SupportProfile = Pick<Responder, "name" | "station"> & {
+  phone: string;
+  contactEmail: string;
+  operatorEmail: string;
+};
 
 export const controlRoomEntry = window.location.pathname.replace(/\/$/, "") === "/control-room";
 
@@ -65,11 +70,13 @@ export const rescueApi = {
   register: (body: { name: string; email: string; password: string; role?: UserRole }) =>
     request<{ authenticated: true; user: AuthUser }>("/api/auth/register", json("POST", body)),
 
-  login: (email: string, password: string, requiredRole: "operator" | "member") =>
+  login: (email: string, password: string, requiredRole: "operator" | "member", station?: string) =>
     request<{ authenticated: true; email?: string; user: AuthUser }>(
       "/api/auth/login",
-      json("POST", { email, password, requiredRole }),
+      json("POST", { email, password, requiredRole, station }),
     ),
+
+  setStation: (station: string) => request<{ station: string }>("/api/auth/station", json("PATCH", { station })),
 
   logout: () => request<{ authenticated: false }>("/api/auth/logout", json("POST", {})),
 
@@ -77,7 +84,7 @@ export const rescueApi = {
 
   getProfile: () => request<UserProfile>("/api/profile"),
 
-  updateProfile: (body: Partial<Omit<UserProfile, "id" | "email" | "role">>) =>
+  updateProfile: (body: Partial<Omit<UserProfile, "id" | "email" | "role" | "station">>) =>
     request<UserProfile>("/api/profile", json("PUT", body)),
 
   getContacts: () => request<TrustedContact[]>("/api/contacts"),
@@ -200,12 +207,10 @@ export const rescueApi = {
 
   responders: () => request<Responder[]>("/api/responders"),
 
-  operators: () => request<OperatorAccount[]>("/api/operators"),
-
-  addResponder: (body: { name: string; phone: string; contactEmail: string; operatorEmail?: string | null }) =>
+  addResponder: (body: SupportProfile) =>
     request<Responder>("/api/responders", json("POST", body)),
 
-  updateResponder: (id: string, body: { name: string; phone: string; contactEmail: string; operatorEmail?: string | null }) =>
+  updateResponder: (id: string, body: SupportProfile) =>
     request<Responder>(`/api/responders/${encodeURIComponent(id)}`, json("PATCH", body)),
 
   verifyResponder: (responderId: string) =>

@@ -1332,6 +1332,8 @@ h1, h2, h3, h4, p {
 .control-login-points { display: grid; gap: 12px; margin-top: 24px; color: var(--plum-900); font-size: 14px; font-weight: 600; }
 .control-login-points span { display: flex; align-items: center; gap: 10px; }
 .control-login-card { width: 100%; }
+.page-heading > .field-group { flex: 0 1 240px; }
+.page-heading .station-tabs { flex-basis: 100%; }
 .disconnected { min-height: 100vh; display: grid; place-items: center; padding: 18px; }
 .disconnected section { max-width: 500px; }
 .disconnected p { margin: 14px 0; line-height: 1.55; }
@@ -1375,11 +1377,6 @@ h1, h2, h3, h4, p {
   background: var(--safe-100);
   color: var(--safe-700);
   font-weight: 600;
-}
-
-.case-stage.unavailable {
-  border-style: dashed;
-  color: var(--slate-500);
 }
 
 .stage-note {

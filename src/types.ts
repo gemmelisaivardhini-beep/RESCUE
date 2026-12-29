@@ -5,6 +5,7 @@ export type AuthUser = {
   email: string;
   name: string;
   role: UserRole;
+  station?: string;
 };
 
 export type TapPattern = "3_taps" | "5_taps";
@@ -25,6 +26,7 @@ export type PrivacyConsents = {
 };
 
 export type UserProfile = {
+  station?: string;
   id: string;
   email: string;
   name: string;
@@ -104,13 +106,6 @@ export type Responder = {
   contactEmail?: string;
   operatorUserId?: string;
   operatorEmail?: string;
-};
-
-export type OperatorAccount = {
-  id: string;
-  name: string;
-  email: string;
-  linkedResponderId: string | null;
 };
 
 export type TrustedContactSnapshot = {

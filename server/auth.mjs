@@ -163,21 +163,24 @@ export function getSessionUser(db, request) {
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
 
   const row = db.prepare(`
-    SELECT users.id, users.email, users.name, users.role, sessions.token_hash
+    SELECT users.id, users.email, users.name, users.role, sessions.operating_station
     FROM sessions
     JOIN users ON users.id = sessions.user_id
     WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.role = ?
   `).get(hashSessionToken(token), new Date().toISOString(), sessionPortal(request));
-  return row ? { id: row.id, email: row.email, name: row.name, role: row.role } : null;
+  if (!row) return null;
+  const user = { id: row.id, email: row.email, name: row.name, role: row.role };
+  if (row.role === "operator") user.station = row.operating_station ?? "Paderu";
+  return user;
 }
 
-export function createSession(db, userId, durationSeconds) {
+export function createSession(db, userId, durationSeconds, station = null) {
   const token = randomBytes(32).toString("base64url");
   const now = new Date();
   const expiresAt = new Date(now.getTime() + durationSeconds * 1000).toISOString();
   db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now.toISOString());
-  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)")
-    .run(hashSessionToken(token), userId, expiresAt, now.toISOString());
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at, operating_station) VALUES (?, ?, ?, ?, ?)")
+    .run(hashSessionToken(token), userId, expiresAt, now.toISOString(), station);
   return token;
 }
 

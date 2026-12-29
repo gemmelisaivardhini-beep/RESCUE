@@ -235,8 +235,9 @@ export default function App() {
               const updated = latestProfile.value;
               setProfile((previous) => JSON.stringify(previous) === JSON.stringify(updated) ? previous : updated);
               setSilent(updated.silentAlert);
-              setAuthState((previous) => previous.status === "authenticated" && previous.user.name !== updated.name
-                ? { ...previous, user: { ...previous.user, name: updated.name } }
+              setAuthState((previous) => previous.status === "authenticated" && previous.user.id === updated.id &&
+                (previous.user.name !== updated.name || previous.user.station !== updated.station)
+                ? { ...previous, user: { ...previous.user, name: updated.name, station: updated.station } }
                 : previous);
               if (authenticatedRole === "member" && !telemetryInitialized) {
                 telemetryInitialized = true;
@@ -744,6 +745,11 @@ export default function App() {
           {effectiveView === "control" && user.role === "operator" && (
             <ControlRoomPage
               user={user}
+              onStationChange={(station) => setAuthState((previous) =>
+                previous.status === "authenticated" && previous.user.id === user.id
+                  ? { ...previous, user: { ...previous.user, station } }
+                  : previous
+              )}
               cases={cases}
               checkIns={checkIns}
               responders={responders}

@@ -490,7 +490,7 @@ export function DashboardPage({
                         {activeCase.responderAction}
                       </strong>
                     </span>
-                    <span>{activeCase.assignmentAcceptedAt ? `Assignment accepted by ${activeCase.assignmentAcceptedBy}` : activeCase.assignmentHasOperatorAccount === false ? "Contact only — no Control Room login linked" : "Waiting for the assigned support member to accept"}</span>
+                    <span>{activeCase.assignmentAcceptedAt ? `Assignment accepted by ${activeCase.assignmentAcceptedBy}` : activeCase.assignmentHasOperatorAccount === false ? "Waiting for reassignment" : "Waiting for the responsible operator to accept"}</span>
                   </div>
                   {responderTel ? (
                     <a className="button button-rose button-small" href={`tel:${responderTel}`}>

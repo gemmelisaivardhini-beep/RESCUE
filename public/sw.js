@@ -1,6 +1,6 @@
 // Bump the version when changing any guide asset. Never cache the app or API.
 const prefix = "rescue-offline-help-";
-const version = prefix + "v3";
+const version = prefix + "v4";
 const assets = new Map([
   ["/offline.html", /text\/html/i],
   ["/operator-guide.html", /text\/html/i],

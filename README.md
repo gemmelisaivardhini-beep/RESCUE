@@ -63,13 +63,19 @@ When a navigation fails, `/` opens the Indian helpline reference and `/control-r
 
 The service worker stores only those two static pages, their CSS and their language/status script. Increment the cache version in `public/sw.js` when changing guide files. To test locally, build and run the production server, wait for the saved indicator, then stop the server and revisit each portal in the same browser.
 
+## Select an operating station
+
+Choose the operating police station at `/control-room` and sign in with the existing Paderu account. Change the station from the Control Room header. The API saves the choice in the operator session and labels subsequent audit events with the operator name and station. The district queue stays shared. Selection neither creates a login nor contacts a police service.
+
+The 14 demo choices in `src/asr-stations.json` cover the [current ASR district mandals](https://allurisitharamaraju.ap.gov.in/history/) using the [former Visakhapatnam police directory](https://vizagdistrictpolice.in/mayihelpyou.php). The [ASR station page](https://allurisitharamaraju.ap.gov.in/police-stations/) lists only Paderu. Confirm local changes before treating the list as complete. The same names drive the English and Telugu selectors and the API allowlist.
+
 ## Assign a support member to a case
 
 Under **Control Room → Cases**, **Case shortcuts** opens the first two and last two entries in the current alert queue. Each case appears once when the queue has fewer than four entries. **Open cases only** limits the shortcuts to actionable alerts and leaves the full queue visible. Opening a case marks it read for the current operator. **Back to queue** returns to the shortcut or list entry you used. Resolved records are read-only.
 
-Sign in to the Control Room as an operator, open **Responders**, and add the person's name, phone and contact email, such as a Gmail address. A 10-digit Indian mobile number is saved with the `+91` country code; other numbers must include `+` and the country code. Linking an existing operator account is optional. An operator can approve the profile locally. This is a manual local approval, not an official identity verification.
+In **Responders**, select a station, enter the person's name and phone, and optionally add a contact email. A 10-digit Indian mobile number is saved with the `+91` country code. Other numbers must include `+` and the country code. New profiles are linked to the signed-in operator, who can manage profiles across multiple stations. Approve each profile locally before assignment. Changing a station or operator requires reassignment of any open cases and a fresh local approval.
 
-In **Cases**, acknowledge the alert and select the approved support member. A contact-only person can be called manually but cannot sign in or accept an assignment in the app. To enable those features, provision an operator account using the instructions above and link it to the person's profile. The assigned person can then sign in and choose **Accept My Assignment**. Reassignment clears the prior acceptance. All operator accounts can view and coordinate all cases, including cases assigned to someone else. Assignment does not automatically call, email, text, or otherwise notify anyone; a logged-in operator must monitor the queue. Earlier preloaded example responders are hidden and cannot be assigned, but existing database records are not deleted.
+In **Cases**, acknowledge the alert and choose an approved support member by station. The responsible operator can choose **Accept Assignment**. Reassignment clears the prior acceptance. Contact the responder separately to confirm availability. The app does not call or message anyone automatically. Older unlinked profiles need an operator and station before they can be assigned again. Earlier example responders remain hidden.
 
 ## Firebase Google sign-in
 

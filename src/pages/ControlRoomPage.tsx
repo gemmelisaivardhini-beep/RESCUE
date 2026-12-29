@@ -3,7 +3,9 @@ import { rescueApi } from "../api";
 import { Icon } from "../components/Icons";
 import { CaseProgress } from "../components/CaseProgress";
 import { QueueShortcuts } from "../components/QueueShortcuts";
-import type { AuditEntry, AuthUser, CheckIn, OperatorAccount, RescueCase, Responder } from "../types";
+import { StationSelect } from "../components/StationSelect";
+import stations from "../asr-stations.json";
+import type { AuditEntry, AuthUser, CheckIn, RescueCase, Responder } from "../types";
 import { useLanguage } from "../language";
 import { formatDateTimeLabel, formatTimeLabel } from "../utils/telemetry";
 
@@ -20,6 +22,7 @@ const RESPONDER_STATUSES = [
 
 export function ControlRoomPage({
   user,
+  onStationChange,
   cases,
   checkIns,
   responders,
@@ -32,6 +35,7 @@ export function ControlRoomPage({
   onToast,
 }: {
   user: AuthUser;
+  onStationChange: (station: string) => void;
   cases: RescueCase[];
   checkIns: CheckIn[];
   responders: Responder[];
@@ -48,18 +52,20 @@ export function ControlRoomPage({
   const [pendingResponderId, setPendingResponderId] = useState("");
   const [assigningResponder, setAssigningResponder] = useState(false);
   const [pendingStatus, setPendingStatus] = useState("");
-  const [caseActionBusy, setCaseActionBusy] = useState(false);
+  const [savingCase, setCaseActionBusy] = useState(false);
   const actionInFlight = useRef(false);
   const casePanel = useRef<HTMLElement>(null);
   const lastTrigger = useRef<HTMLButtonElement | null>(null);
   const [newResponderName, setNewResponderName] = useState("");
   const [responderPhone, setResponderPhone] = useState("");
   const [contactEmail, setContactEmail] = useState("");
-  const [responderEmail, setResponderEmail] = useState("");
+  const station = user.station ?? "Paderu";
+  const [changingStation, setChangingStation] = useState(false);
+  const caseActionBusy = savingCase || changingStation;
+  const [profileStation, setProfileStation] = useState("");
   const [editingResponderId, setEditingResponderId] = useState<string | null>(null);
   const [savingResponder, setSavingResponder] = useState(false);
-  const [operators, setOperators] = useState<OperatorAccount[]>([]);
-  const [operatorLoadError, setOperatorLoadError] = useState("");
+  const responsibleOperator = responders.find((item) => item.id === editingResponderId)?.operatorEmail || user.email;
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -84,7 +90,8 @@ export function ControlRoomPage({
     (action) => action.label === "Control Team acknowledged the alert",
   );
   const verifiedResponders = responders.filter(
-    (item) => item.verified && item.kind === "control" && Boolean(item.phone && (item.contactEmail || item.operatorUserId)),
+    (item) => item.verified && item.kind === "control" && Boolean(item.phone && item.operatorUserId)
+      && Object.keys(stations).includes(item.station),
   );
 
   useEffect(() => {
@@ -95,16 +102,18 @@ export function ControlRoomPage({
     setPendingStatus(selected?.responderAction ?? "");
   }, [selected?.id, selected?.responderAction]);
 
-  useEffect(() => {
-    if (tab !== "directory") return;
-    let cancelled = false;
-    rescueApi.operators().then((accounts) => {
-      if (!cancelled) { setOperators(accounts); setOperatorLoadError(""); }
-    }).catch(() => {
-      if (!cancelled) { setOperators([]); setOperatorLoadError("Could not load operator accounts. Check your connection and try reopening this page."); }
-    });
-    return () => { cancelled = true; };
-  }, [tab, responders]);
+  async function switchStation(next: string) {
+    setChangingStation(true);
+    try {
+      const saved = await rescueApi.setStation(next);
+      onStationChange(saved.station);
+      onToast(tr("Operating station changed", "పోలీస్ స్టేషన్ మార్చబడింది") + " · " + saved.station);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Could not change station.");
+    } finally {
+      setChangingStation(false);
+    }
+  }
 
   useEffect(() => {
     if (tab !== "audit") return;
@@ -148,7 +157,7 @@ export function ControlRoomPage({
   }
 
   async function runCaseAction(action: () => Promise<RescueCase>, successMsg?: string) {
-    if (actionInFlight.current) return false;
+    if (actionInFlight.current || changingStation) return false;
     actionInFlight.current = true;
     setCaseActionBusy(true);
     try {
@@ -166,7 +175,7 @@ export function ControlRoomPage({
   }
 
   async function assignSupport() {
-    if (!selected || !pendingResponderId || pendingResponderId === selected.responderId || actionInFlight.current) return;
+    if (!selected || !pendingResponderId || pendingResponderId === selected.responderId || actionInFlight.current || changingStation) return;
     actionInFlight.current = true;
     setCaseActionBusy(true);
     setAssigningResponder(true);
@@ -187,21 +196,29 @@ export function ControlRoomPage({
     }
   }
 
+  function editProfile(profile?: Responder) {
+    setEditingResponderId(profile?.id ?? null);
+    setNewResponderName(profile?.name ?? "");
+    setResponderPhone(profile?.phone ?? "");
+    setContactEmail(profile?.contactEmail ?? "");
+    setProfileStation(profile && Object.keys(stations).includes(profile.station) ? profile.station : "");
+    if (profile) document.getElementById("resp-name")?.focus();
+  }
+
   async function handleAddResponder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!newResponderName.trim()) return;
     setSavingResponder(true);
     try {
-      const body = { name: newResponderName.trim(), phone: responderPhone.trim(), contactEmail: contactEmail.trim(), operatorEmail: responderEmail.trim() || null };
+      const body = {
+        name: newResponderName.trim(), phone: responderPhone.trim(), contactEmail: contactEmail.trim(),
+        station: profileStation || station, operatorEmail: responsibleOperator,
+      };
       const saved = editingResponderId
         ? await rescueApi.updateResponder(editingResponderId, body)
         : await rescueApi.addResponder(body);
       onRespondersUpdated(editingResponderId ? responders.map((item) => item.id === saved.id ? saved : item) : [...responders, saved]);
-      setNewResponderName("");
-      setResponderPhone("");
-      setContactEmail("");
-      setResponderEmail("");
-      setEditingResponderId(null);
+      editProfile();
       onToast(`Saved ${saved.name}. Local approval may be required before assignment.`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not add responder.");
@@ -235,16 +252,17 @@ export function ControlRoomPage({
     <div>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">OPERATOR CONSOLE</div>
+          <div className="eyebrow">{tr("ASR DISTRICT · SHARED QUEUE", "అల్లూరి జిల్లా · ఉమ్మడి కేసుల జాబితా")}</div>
           <h1>
             {tr("RESCUE Control Room", "RESCUE కంట్రోల్ రూమ్")}<span>.</span>
           </h1>
           <p>
-            Review incoming local cases, assign a support member, and communicate with members.
-            Assignments do not automatically notify or call support members.
+            {tr("The audit log records your operating station. Changing it keeps all district cases visible.", "మీరు ఎంచుకున్న స్టేషన్ ఆడిట్ లాగ్‌లో నమోదవుతుంది. స్టేషన్ మార్చినా అన్ని జిల్లా కేసులు కనిపిస్తాయి.")}
           </p>
         </div>
-        <div className="duration-chips" role="tablist" aria-label="Control Room sections">
+        <StationSelect id="operating-station" label={tr("Operating police station", "పోలీస్ స్టేషన్")}
+          value={station} onChange={switchStation} disabled={caseActionBusy || savingResponder} />
+        <div className="duration-chips station-tabs" role="tablist" aria-label="Control Room sections">
           <button
             type="button"
             className={`duration-chip ${tab === "cases" ? "active" : ""}`}
@@ -439,9 +457,10 @@ export function ControlRoomPage({
                       <div className="case-stat">
                         <small>Assigned support member</small>
                         <strong>{selectedResponder?.name ?? (selected.responderId ? "Previous support profile unavailable — reassign" : "Not assigned")}</strong>
+                        {selectedResponder?.station && <span>{selectedResponder.station}</span>}
                         {selectedResponder?.phone && <a href={`tel:${selectedResponder.phone}`}>{selectedResponder.phone}</a>}
                         {selectedResponder?.contactEmail && <a href={`mailto:${selectedResponder.contactEmail}`}>{selectedResponder.contactEmail}</a>}
-                        {selected.responderId && <small>{selected.assignmentAcceptedAt ? `Accepted by ${selected.assignmentAcceptedBy} · ${formatDateTimeLabel(selected.assignmentAcceptedAt)}` : selected.assignmentHasOperatorAccount ? "Awaiting assigned member's acceptance" : "Contact only — no Control Room login linked"}</small>}
+                        {selected.responderId && <small>{selected.assignmentAcceptedAt ? `Accepted by ${selected.assignmentAcceptedBy} · ${formatDateTimeLabel(selected.assignmentAcceptedAt)}` : selected.assignmentHasOperatorAccount ? "Awaiting operator acceptance" : "Reassign to a station operator"}</small>}
                       </div>
                     </div>
 
@@ -474,7 +493,7 @@ export function ControlRoomPage({
                         Acknowledge Alert
                       </button>}
                       {selected.responderId && directoryResponder?.operatorUserId === user.id && !selected.assignmentAcceptedAt && selected.status !== "resolved" && (
-                        <button type="button" className="button button-primary button-small" disabled={caseActionBusy} onClick={() => void runCaseAction(() => rescueApi.acceptAssignment(selected.id), "Assignment accepted.")}>Accept My Assignment</button>
+                        <button type="button" className="button button-primary button-small" disabled={caseActionBusy} onClick={() => void runCaseAction(() => rescueApi.acceptAssignment(selected.id), "Assignment accepted.")}>Accept Assignment</button>
                       )}
                       {selectedResponder?.phone && <a className="button button-small" href={`tel:${selectedResponder.phone}`}><Icon name="phone" size={14} />Call Assigned Support</a>}
                       {selected.userPhone && (
@@ -518,7 +537,7 @@ export function ControlRoomPage({
                           {selected.responderId && !verifiedResponders.some((r) => r.id === selected.responderId) && <option value={selected.responderId}>Previous assignment unavailable — select a support member</option>}
                           {verifiedResponders.map((r) => (
                             <option key={r.id} value={r.id}>
-                              {r.name} · {r.phone}
+                              {r.station} · {r.name} · {r.phone}
                             </option>
                           ))}
                         </select>
@@ -673,7 +692,7 @@ export function ControlRoomPage({
         <div className="two-col-grid">
           <section className="card panel">
             <h2 style={{ margin: 0, fontSize: 18 }}>Support Team Directory</h2>
-            <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 13 }}>Add a contact with any valid email. An operator login is optional and must already exist. Local approval is not official identity verification.</p>
+            <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 13 }}>{tr("Review each profile and its station before approving it for local assignments. RESCUE does not notify police.", "స్థానిక కేటాయింపుకు ఆమోదించే ముందు వివరాలు, స్టేషన్‌ను తనిఖీ చేయండి. RESCUE పోలీసులకు సమాచారం పంపదు.")}</p>
             {responders.length === 0 && <p style={{ margin: 0, color: "var(--slate-600)" }}>No support members added yet.</p>}
             <div style={{ display: "grid", gap: 10 }}>
               {responders.map((r) => (
@@ -693,13 +712,14 @@ export function ControlRoomPage({
                   <div>
                     <strong style={{ color: "var(--plum-950)" }}>{r.name}</strong>
                     <div style={{ fontSize: 13, color: "var(--slate-600)" }}>
-                      {r.phone || "Phone not set"} · {r.contactEmail || "No contact email"}<br />{r.operatorEmail ? `Operator login: ${r.operatorEmail}` : "Contact only — no Control Room login"}
+                      {r.station} · {r.phone || "Phone not set"}{r.contactEmail && ` · ${r.contactEmail}`}<br />
+                      {r.operatorEmail ? `Operator · ${r.operatorEmail}` : "Edit to link a station operator"}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   {r.kind !== "control" ? (
                     <span className="status-pill">Official integration unavailable</span>
-                  ) : r.verified ? (
+                  ) : !r.operatorUserId || !Object.keys(stations).includes(r.station) ? <span className="status-pill">Update profile</span> : r.verified ? (
                     <span className="verified-badge">
                       <Icon name="check" size={12} /> Locally approved
                     </span>
@@ -708,11 +728,12 @@ export function ControlRoomPage({
                       type="button"
                       className="button button-primary button-small"
                       onClick={() => handleVerifyResponder(r)}
+                      disabled={changingStation}
                     >
                       Approve locally
                     </button>
                   )}
-                  {r.kind === "control" && <button type="button" className="button button-small" onClick={() => { setEditingResponderId(r.id); setNewResponderName(r.name); setResponderPhone(r.phone || ""); setContactEmail(r.contactEmail || ""); setResponderEmail(r.operatorEmail || ""); document.getElementById("resp-name")?.focus(); }}>Edit</button>}
+                  {r.kind === "control" && <button type="button" className="button button-small" disabled={savingResponder} onClick={() => editProfile(r)}>Edit</button>}
                   </div>
                 </article>
               ))}
@@ -722,7 +743,9 @@ export function ControlRoomPage({
           <section className="card panel">
             <form onSubmit={handleAddResponder} style={{ display: "grid", gap: 12 }}>
               <h2 style={{ margin: 0, fontSize: 18 }}>{editingResponderId ? "Edit Support Member" : "Add Support Member"}</h2>
-              <p style={{ margin: 0, color: "var(--slate-600)", fontSize: 13 }}>A normal contact email is enough to add someone. To let them sign in and accept assignments, link their existing operator account below.</p>
+              <StationSelect id="resp-station" label={tr("Police station · ASR district", "పోలీస్ స్టేషన్ · అల్లూరి జిల్లా")}
+                value={profileStation || station} onChange={setProfileStation} disabled={savingResponder || changingStation}
+                help={tr("Responsible operator", "బాధ్యత వహించే ఆపరేటర్") + " · " + responsibleOperator} />
               <div className="field-group">
                 <label htmlFor="resp-name">Responder full name</label>
                 <input
@@ -737,13 +760,12 @@ export function ControlRoomPage({
                 />
               </div>
               <div className="field-group"><label htmlFor="resp-phone">Support phone number</label><input id="resp-phone" className="field-input" type="tel" required maxLength={30} placeholder="9876543210 or +919876543210" aria-describedby="resp-phone-help" value={responderPhone} onChange={(event) => setResponderPhone(event.target.value)} /><small id="resp-phone-help">Enter a 10-digit Indian mobile number or an international number starting with + and the country code.</small></div>
-              <div className="field-group"><label htmlFor="resp-contact-email">Contact email</label><input id="resp-contact-email" className="field-input" type="email" required maxLength={254} placeholder="person@gmail.com" value={contactEmail} onChange={(event) => setContactEmail(event.target.value)} aria-describedby="resp-contact-email-help" /><small id="resp-contact-email-help">Any valid email is accepted. Adding it does not create a login or send a message.</small></div>
-              <div className="field-group"><label htmlFor="resp-email">Control Room login (optional)</label><select id="resp-email" className="field-select" value={responderEmail} onChange={(event) => setResponderEmail(event.target.value)} aria-describedby="resp-operator-help"><option value="">No operator login — contact only</option>{responderEmail && !operators.some((account) => account.email === responderEmail) && <option value={responderEmail}>{responderEmail} (current account)</option>}{operators.map((account) => <option key={account.id} value={account.email} disabled={Boolean(account.linkedResponderId && account.linkedResponderId !== editingResponderId)}>{account.name} · {account.email}{account.linkedResponderId && account.linkedResponderId !== editingResponderId ? " (already linked)" : ""}</option>)}</select><small id="resp-operator-help">{operatorLoadError || "Only link an account that belongs to this person. Without one, they cannot sign in or accept an assignment in the app."}</small></div>
-              <button type="submit" className="button button-primary" disabled={savingResponder}>
+              <div className="field-group"><label htmlFor="resp-contact-email">Contact email (optional)</label><input id="resp-contact-email" className="field-input" type="email" maxLength={254} placeholder="person@gmail.com" value={contactEmail} onChange={(event) => setContactEmail(event.target.value)} aria-describedby="resp-contact-email-help" /><small id="resp-contact-email-help">Adding a profile does not create a login or send a message.</small></div>
+              <button type="submit" className="button button-primary" disabled={savingResponder || changingStation}>
                 <Icon name="plus" size={16} />
                 {savingResponder ? "Saving…" : editingResponderId ? "Save Changes" : "Add for Local Approval"}
               </button>
-              {editingResponderId && <button type="button" className="button" onClick={() => { setEditingResponderId(null); setNewResponderName(""); setResponderPhone(""); setContactEmail(""); setResponderEmail(""); }}>Cancel editing</button>}
+              {editingResponderId && <button type="button" className="button" disabled={savingResponder} onClick={() => editProfile()}>Cancel editing</button>}
             </form>
           </section>
         </div>

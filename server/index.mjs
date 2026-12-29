@@ -32,6 +32,7 @@ import {
 import { WOMEN_SAFETY_RESOURCES } from "./resources.mjs";
 import { readFirebaseWebConfig, verifyFirebaseGoogleToken } from "./firebase-auth.mjs";
 import { createVoiceService, readVoiceConfig } from "./voice.mjs";
+import stations from "../src/asr-stations.json" with { type: "json" };
 
 const root = dirname(fileURLToPath(import.meta.url));
 export const databasePath = process.env.RESCUE_DB_PATH || resolve(root, "data", "rescue-demo.sqlite");
@@ -261,6 +262,7 @@ export function createDatabase(path) {
   ensureColumn(db, "users", "firebase_uid", "TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL");
   ensureColumn(db, "oauth_states", "link_session_hash", "TEXT");
+  ensureColumn(db, "sessions", "operating_station", "TEXT");
 
   ensureColumn(db, "cases", "user_id", "TEXT");
   ensureColumn(db, "cases", "user_phone", "TEXT NOT NULL DEFAULT ''");
@@ -469,6 +471,13 @@ function serializeResponder(row) {
 
 function requireCaseNotResolved(row) {
   if (row.status === "resolved") fail(409, "This case is already resolved.");
+}
+
+function requireStation(station) {
+  if (typeof station !== "string" || !Object.hasOwn(stations, station)) {
+    fail(400, "Select a police station in ASR district.");
+  }
+  return station;
 }
 
 function requireOperator(req, res, next) {
@@ -948,7 +957,9 @@ export function createApp({
       fail(403, "This sign-in is for users only. Control Room operators must use the Control Room sign-in.");
     }
 
-    const token = createSession(db, user.id, sessionDurationSeconds);
+    // Station is session context for the shared queue, never an authentication factor.
+    const station = user.role === "operator" ? requireStation(body.station === undefined ? "Paderu" : body.station) : null;
+    const token = createSession(db, user.id, sessionDurationSeconds, station);
     setSessionCookie(res, token, sessionDurationSeconds, user.role);
     res.json({
       authenticated: true,
@@ -958,6 +969,7 @@ export function createApp({
         email: user.email,
         name: user.name,
         role: user.role,
+        ...(station && { station }),
       },
     });
   });
@@ -1084,7 +1096,16 @@ export function createApp({
     const user = getSessionUser(db, req);
     if (!user) return res.status(401).json({ error: "Sign in to continue." });
     req.user = user;
+    req.auditActor = user.station ? `${user.name} · RESCUE / ${user.station}` : user.name;
     return next();
+  });
+
+  app.patch("/api/auth/station", requireOperator, (req, res) => {
+    const station = requireStation(requireRecord(req.body).station);
+    db.prepare("UPDATE sessions SET operating_station = ? WHERE token_hash = ? AND user_id = ?")
+      .run(station, hashSessionToken(getSessionToken(req)), req.user.id);
+    publishWorkspace(req.user.id, "station-changed", false);
+    res.json({ station });
   });
 
   app.get("/api/events", (req, res) => {
@@ -1103,7 +1124,7 @@ export function createApp({
   app.get("/api/profile", (req, res) => {
     const row = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
     if (!row) fail(404, "User not found.");
-    res.json(serializeProfile(row));
+    res.json({ ...serializeProfile(row), station: req.user.station });
   });
 
   app.get("/api/voice", (_req, res) => res.json({ configured: voice.enabled }));
@@ -1496,14 +1517,18 @@ export function createApp({
     return db.prepare(`SELECT responders.*, users.email AS operator_email FROM responders
       LEFT JOIN users ON users.id = responders.operator_user_id WHERE responders.id = ?`).get(id);
   }
-  function findOperator(value, existingId = null) {
+  function findOperator(value) {
     let email;
     try { email = normalizeEmail(value, { allowLocalOperator: true }); } catch { fail(400, "Enter a valid operator account email."); }
     const account = db.prepare("SELECT id, role FROM users WHERE email = ?").get(email);
     if (!account || account.role !== "operator") fail(400, "An existing operator account is required. Provision it before adding the support member.");
-    const other = db.prepare("SELECT id FROM responders WHERE operator_user_id = ? AND id != ?").get(account.id, existingId || "");
-    if (other) fail(409, "This operator account is already linked to another support member.");
     return account;
+  }
+  function requireSupportOperator(responder) {
+    if (!Object.hasOwn(stations, responder.station) || !responder.phone || !responder.operator_user_id ||
+      !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id)) {
+      fail(409, "Save the station, phone and responsible operator before approval or assignment.");
+    }
   }
   function supportPhone(value) {
     let phone = requireString(value, "phone", 30).replace(/[\s()-]/g, "");
@@ -1512,6 +1537,7 @@ export function createApp({
     return phone;
   }
   function supportContactEmail(value) {
+    if (value === "") return "";
     try { return normalizeEmail(value); } catch { fail(400, "Enter a valid support contact email address."); }
   }
   function publishSupportChange(responderId) {
@@ -1522,7 +1548,7 @@ export function createApp({
 
   app.get("/api/operators", requireOperator, (_req, res) => {
     const accounts = db.prepare(`SELECT users.id, users.name, users.email,
-      (SELECT responders.id FROM responders WHERE responders.operator_user_id = users.id LIMIT 1) AS linkedResponderId
+      (SELECT COUNT(*) FROM responders WHERE responders.operator_user_id = users.id) AS linkedResponderCount
       FROM users WHERE users.role = 'operator' ORDER BY users.name COLLATE NOCASE, users.email COLLATE NOCASE`).all();
     res.json(accounts);
   });
@@ -1531,7 +1557,8 @@ export function createApp({
     const rows = req.user.role === "operator"
       ? db.prepare(`SELECT responders.*, users.email AS operator_email FROM responders
           LEFT JOIN users ON users.id = responders.operator_user_id ORDER BY responders.created_at ASC, responders.name ASC`).all()
-      : db.prepare(`SELECT responders.* FROM responders WHERE id IN
+      : db.prepare(`SELECT id, name, role, station, region, availability, verified, kind, official_id, phone, contact_email
+          FROM responders WHERE id IN
           (SELECT responder_id FROM cases WHERE user_id = ? AND status != 'resolved')`).all(req.user.id);
     const actual = rows.filter((row) => !exampleResponderIds.has(row.id));
     res.json(actual.map(serializeResponder));
@@ -1542,15 +1569,15 @@ export function createApp({
     const name = requireString(body.name, "name", 100);
     const phone = supportPhone(body.phone);
     const contactEmail = body.contactEmail === undefined ? "" : supportContactEmail(body.contactEmail);
-    const account = body.operatorEmail ? findOperator(body.operatorEmail) : null;
-    if (!contactEmail && !account) fail(400, "Enter a contact email or link an existing operator account.");
+    const station = requireStation(body.station === undefined ? req.user.station : body.station);
+    const account = findOperator(body.operatorEmail);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     db.prepare(`
       INSERT INTO responders (id, name, role, station, region, availability, kind, official_id, verified, created_at, phone, contact_email, operator_user_id)
-      VALUES (?, ?, 'RESCUE Safety Officer', 'RESCUE Control Room', 'Central', 'Pending review', 'control', 'Pending', 0, ?, ?, ?, ?)
-    `).run(id, name, createdAt, phone, contactEmail, account?.id || null);
-    recordAudit(db, null, req.user.name, `Responder profile created for review: ${name}`, req.user.id);
+      VALUES (?, ?, 'RESCUE Safety Officer', ?, 'ASR district', 'Pending review', 'control', 'Pending', 0, ?, ?, ?, ?)
+    `).run(id, name, station, createdAt, phone, contactEmail, account.id);
+    recordAudit(db, null, req.auditActor, `Responder profile created for review: ${name} · ${station}`, req.user.id);
     publishSupportChange(id);
     res.status(201).json(serializeResponder(supportRow(id)));
   });
@@ -1563,20 +1590,17 @@ export function createApp({
     const name = body.name === undefined ? responder.name : requireString(body.name, "name", 100);
     const phone = body.phone === undefined ? responder.phone : supportPhone(body.phone);
     const contactEmail = body.contactEmail === undefined ? responder.contact_email : supportContactEmail(body.contactEmail);
-    let nextOperator = responder.operator_user_id;
-    if (body.operatorEmail !== undefined) {
-      nextOperator = body.operatorEmail ? findOperator(body.operatorEmail, responder.id).id : null;
+    const station = requireStation(body.station === undefined ? responder.station : body.station);
+    const nextOperator = findOperator(body.operatorEmail === undefined ? responder.operator_email : body.operatorEmail).id;
+    const needsApproval = nextOperator !== responder.operator_user_id || station !== responder.station;
+    if (needsApproval && db.prepare("SELECT 1 FROM cases WHERE responder_id = ? AND status != 'resolved' LIMIT 1").get(responder.id)) {
+      fail(409, "Reassign active cases before changing this person's station or operator.");
     }
-    if (!contactEmail && !nextOperator) fail(400, "Enter a contact email or link an existing operator account.");
-    if (nextOperator !== responder.operator_user_id && db.prepare("SELECT 1 FROM cases WHERE responder_id = ? AND status != 'resolved' LIMIT 1").get(responder.id)) {
-      fail(409, "Reassign the active cases before changing this person's linked account.");
-    }
-    const accountChanged = nextOperator !== responder.operator_user_id;
-    db.prepare(`UPDATE responders SET name = ?, phone = ?, contact_email = ?, operator_user_id = ?,
+    db.prepare(`UPDATE responders SET name = ?, phone = ?, contact_email = ?, operator_user_id = ?, station = ?, region = 'ASR district',
       verified = CASE WHEN ? THEN 0 ELSE verified END,
       availability = CASE WHEN ? THEN 'Pending review' ELSE availability END WHERE id = ?`)
-      .run(name, phone, contactEmail, nextOperator, Number(accountChanged), Number(accountChanged), responder.id);
-    recordAudit(db, null, req.user.name, `Support member profile updated: ${name}`, req.user.id);
+      .run(name, phone, contactEmail, nextOperator, station, Number(needsApproval), Number(needsApproval), responder.id);
+    recordAudit(db, null, req.auditActor, `Support member profile updated: ${name} · ${station}`, req.user.id);
     publishSupportChange(responder.id);
     res.json(serializeResponder(supportRow(responder.id)));
   });
@@ -1589,14 +1613,12 @@ export function createApp({
       fail(503, "Official emergency-service verification is not configured in this demo.");
     }
     if (responder.verified) fail(409, "Responder profile is already verified.");
-    if (!responder.phone || (!responder.contact_email && !responder.operator_user_id) || (responder.operator_user_id && !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id))) {
-      fail(409, "Add a phone number and contact email, or link an active operator account, before local approval.");
-    }
+    requireSupportOperator(responder);
     const officialId = responder.official_id === "Pending" ? "Locally approved" : responder.official_id;
     const availability = responder.availability === "Pending review" ? "Available" : responder.availability;
     db.prepare("UPDATE responders SET verified = 1, official_id = ?, availability = ? WHERE id = ?")
       .run(officialId, availability, responder.id);
-    recordAudit(db, null, req.user.name, `Responder profile verified: ${responder.name}`, req.user.id);
+    recordAudit(db, null, req.auditActor, `Responder profile verified: ${responder.name} · ${responder.station}`, req.user.id);
     publishSupportChange(responder.id);
     res.json(serializeResponder(supportRow(responder.id)));
   });
@@ -1618,7 +1640,7 @@ export function createApp({
     const now = new Date().toISOString();
     db.prepare("UPDATE cases SET status = ?, updated_at = ? WHERE id = ?")
       .run(row.status === "received" ? "acknowledged" : row.status, now, row.id);
-    recordAudit(db, row.id, req.user.name, "Control Team acknowledged the alert", row.user_id);
+    recordAudit(db, row.id, req.auditActor, "Control Team acknowledged the alert", row.user_id);
     publishWorkspace(row.user_id, "case-acknowledged");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
@@ -1638,9 +1660,7 @@ export function createApp({
     if (responder.kind !== "control") {
       fail(503, "Official emergency-service contact is not configured; no official service was contacted.");
     }
-    if (!responder.phone || (!responder.contact_email && !responder.operator_user_id) || (responder.operator_user_id && !db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'operator'").get(responder.operator_user_id))) {
-      fail(409, "Support member needs a phone and contact email or an active operator account.");
-    }
+    requireSupportOperator(responder);
     if (row.responder_id === responder.id) fail(409, "This support member is already assigned.");
     const now = new Date().toISOString();
     const status = row.status === "in-progress" ? "in-progress" : "assigned";
@@ -1649,7 +1669,7 @@ export function createApp({
       police_confirmed = 0, official_action_confirmed = ?, assignment_accepted_at = NULL,
       assignment_accepted_by = NULL, updated_at = ? WHERE id = ?
     `).run(responder.id, status, Number(responder.kind !== "police"), now, row.id);
-    recordAudit(db, row.id, req.user.name, `${responder.name} assigned as ${responder.role}`, row.user_id);
+    recordAudit(db, row.id, req.auditActor, `${responder.name} assigned as ${responder.role} · ${responder.station}`, row.user_id);
     publishWorkspace(row.user_id, "responder-assigned");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
@@ -1664,7 +1684,7 @@ export function createApp({
     const now = new Date().toISOString();
     db.prepare("UPDATE cases SET assignment_accepted_at = ?, assignment_accepted_by = ?, updated_at = ? WHERE id = ?")
       .run(now, req.user.name, now, row.id);
-    recordAudit(db, row.id, req.user.name, "Assigned support member accepted the case", row.user_id);
+    recordAudit(db, row.id, req.auditActor, "Responsible operator accepted the case", row.user_id);
     publishWorkspace(row.user_id, "assignment-accepted");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
@@ -1703,7 +1723,7 @@ export function createApp({
       UPDATE cases SET responder_action = ?, status = ?, official_action_confirmed = ?, updated_at = ?
       WHERE id = ?
     `).run(status, caseStatus, Number(!isPolice), now, row.id);
-    recordAudit(db, row.id, req.user.name, `Responder status updated: ${status}${isPolice ? " (awaiting official confirmation)" : ""}`, row.user_id);
+    recordAudit(db, row.id, req.auditActor, `Responder status updated: ${status}${isPolice ? " (awaiting official confirmation)" : ""}`, row.user_id);
     publishWorkspace(row.user_id, "responder-status-updated");
     res.json(serializeCase(db, readCaseRow(db, row.id)));
   });
@@ -1728,7 +1748,7 @@ export function createApp({
     const at = new Date().toISOString();
     db.prepare("INSERT INTO case_messages (id, case_id, from_label, sender_role, text, at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(id, row.id, fromLabel, senderRole, text, at);
-    recordAudit(db, row.id, isOperator ? req.user.name : req.user.name, isOperator ? "Control Team sent an in-app message" : "Member sent an in-app message", row.user_id);
+    recordAudit(db, row.id, req.auditActor, isOperator ? "Control Team sent an in-app message" : "Member sent an in-app message", row.user_id);
     publishWorkspace(row.user_id, "case-message-sent");
     res.status(201).json(serializeCase(db, readCaseRow(db, row.id)));
   });
@@ -1749,7 +1769,7 @@ export function createApp({
     recordAudit(
       db,
       row.id,
-      req.user.name,
+      req.auditActor,
       isOwner ? "Case safely ended by user" : "Case resolved by Control Team",
       row.user_id,
     );
