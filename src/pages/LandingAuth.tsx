@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
+import { OfflineLink } from "../components/OfflineAccess";
 import { signInWithGoogle } from "../firebase";
 import type { AuthUser, ResourcesPayload } from "../types";
 import { ResourcesPage } from "./ResourcesPage";
@@ -137,6 +138,7 @@ export function LandingAuth({
 
         <div className="topbar-right">
           <LanguageSelector />
+          <OfflineLink />
           <a className="button button-small" href="/control-room" onClick={() => { consumeLandingView(); }}>
             <Icon name="control" size={15} />
             {tr("Control Room sign in", "కంట్రోల్ రూమ్ సైన్ ఇన్")}

@@ -45,7 +45,15 @@ Remove-Variable email, securePassword, password
 
 The account command defaults to the operator role; add `--role member` after the script path to provision a member instead. Members can also register from the sign-in page. Passwords are stored as salted scrypt hashes; browser sessions use HttpOnly, SameSite cookies and expire after 12 hours. There is no password-reset flow.
 
-Use `http://127.0.0.1:3001/` for member registration and sign-in. Open `http://127.0.0.1:3001/control-room` and sign in with an operator account to access the Control Room. Each sign-in accepts only its own role. If another account is already signed in on that browser, use the displayed sign-out button to switch accounts.
+Use `http://127.0.0.1:3001/` for member registration and sign-in. Open `http://127.0.0.1:3001/control-room` for operator email and password login. Each portal checks the account role and uses a separate session cookie. You can use both in the same browser. Sign out of each portal separately on a shared device.
+
+## Offline help
+
+On each device and site, open **Offline help** or **Offline operator guide** online and wait for **Both guides saved for offline use**. The production app also prepares both guides on first load. Use HTTPS or localhost with service workers and storage enabled. Clearing browser data removes the saved guides.
+
+When a navigation fails, `/` opens the Indian helpline reference and `/control-room` opens public operator procedures. Bookmark `/offline.html` and `/operator-guide.html` for direct access in English or Telugu. Calls open the device dialer and require phone service. Offline mode cannot sign in, display private cases, send alerts or messages, or complete check-ins. Nothing is queued for later. Check the latest status after reconnecting.
+
+The service worker stores only those two static pages, their CSS and their language/status script. Increment the cache version in `public/sw.js` when changing guide files. To test locally, build and run the production server, wait for the saved indicator, then stop the server and revisit each portal in the same browser.
 
 ## Assign a support member to a case
 

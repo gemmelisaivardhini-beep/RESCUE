@@ -59,9 +59,15 @@ async function startTestServer(t, {
   return base;
 }
 
+function testPortalURL(base, path, cookie) {
+  const url = new URL(path, base);
+  if (cookie?.startsWith("rescue_operator_session=")) url.searchParams.set("portal", "operator");
+  return url;
+}
+
 async function jsonRequest(base, path, { method = "GET", body, authenticated = true, cookie } = {}) {
   const sessionCookie = cookie ?? (authenticated ? testContexts.get(base)?.cookie : undefined);
-  const response = await fetch(`${base}${path}`, {
+  const response = await fetch(testPortalURL(base, path, sessionCookie), {
     method,
     headers: {
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
@@ -539,6 +545,34 @@ test("Control Room sign-in accepts provisioned operators", async (t) => {
   }
 });
 
+test("the member and Control Room keep independent role-bound sessions in the same browser", async (t) => {
+  const base = await startTestServer(t);
+  const operator = testContexts.get(base).cookie;
+  assert.match(operator, /^rescue_operator_session=/);
+  const { response } = await jsonRequest(base, "/api/auth/register", {
+    method: "POST", authenticated: false,
+    body: { email: "member@example.test", name: "Member", password: testPassword },
+  });
+  const member = response.headers.get("set-cookie").split(";")[0];
+  assert.match(member, /^rescue_session=/);
+  const both = `${member}; ${operator}`;
+  const request = (path, cookie = both, method = "GET") =>
+    fetch(base + path, { method, headers: { cookie } });
+  const session = "/api/auth/session";
+  const control = session + "?portal=operator";
+  assert.equal((await (await request(session)).json()).user.role, "member");
+  assert.equal((await (await request(control)).json()).user.role, "operator");
+  assert.equal((await (await request(control, member)).json()).authenticated, false);
+  assert.equal((await (await request(session, operator)).json()).authenticated, false);
+  assert.equal((await request("/api/operators?portal=operator", member.replace("rescue_session", "rescue_operator_session"))).status, 401);
+  assert.equal((await request("/api/operators")).status, 403);
+  assert.equal((await request("/api/operators?portal=operator")).status, 200);
+  const logout = await request("/api/auth/logout?portal=operator", both, "POST");
+  assert.match(logout.headers.get("set-cookie"), /^rescue_operator_session=;.*Max-Age=0/);
+  assert.equal((await (await request(control)).json()).authenticated, false);
+  assert.equal((await (await request(session)).json()).user.role, "member");
+});
+
 test("the requested local operator identifier works only when provisioned as an operator", async (t) => {
   const base = await startTestServer(t, { authenticate: false });
   const registration = await jsonRequest(base, "/api/auth/register", {
@@ -593,7 +627,7 @@ test("live events reach the case owner and operators but not another member", as
   const otherCookie = await register("other-events@example.test");
   const openStream = async (cookie) => {
     const abort = new AbortController();
-    const response = await fetch(`${base}/api/events`, { headers: { cookie }, signal: abort.signal });
+    const response = await fetch(testPortalURL(base, "/api/events", cookie), { headers: { cookie }, signal: abort.signal });
     const reader = response.body.getReader();
     await reader.read();
     return { abort, reader };

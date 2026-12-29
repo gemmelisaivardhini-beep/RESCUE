@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { rescueApi } from "./api";
+import { controlRoomEntry, portalPath, rescueApi } from "./api";
 import { LanguageSelector, useLanguage } from "./language";
 import { Icon, ShieldIcon, type IconName } from "./components/Icons";
+import { OfflineLink } from "./components/OfflineAccess";
 import { ControlRoomPage } from "./pages/ControlRoomPage";
 import { ControlRoomLogin } from "./pages/ControlRoomLogin";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -47,7 +48,6 @@ function toCaseDanger(level?: string): DangerLevel {
 
 export default function App() {
   const { tr } = useLanguage();
-  const controlRoomEntry = window.location.pathname.replace(/\/$/, "") === "/control-room";
   const [authState, setAuthState] = useState<AuthState>({ status: "checking" });
   const [authNotice, setAuthNotice] = useState("");
   const [firebaseEnabled, setFirebaseEnabled] = useState(false);
@@ -111,10 +111,10 @@ export default function App() {
       window.history.replaceState({}, "", window.location.pathname);
     }
 
-    Promise.all([rescueApi.session(), rescueApi.authProviders()])
+    Promise.all([rescueApi.session(), controlRoomEntry ? null : rescueApi.authProviders()])
       .then(([session, providers]) => {
         if (cancelled) return;
-        setFirebaseEnabled(providers.firebaseEnabled && configureFirebase(providers.firebaseConfig));
+        setFirebaseEnabled(!!providers?.firebaseEnabled && configureFirebase(providers.firebaseConfig));
         if (session.authenticated) {
           if (linkedGoogle) setToast("Google account linked successfully.");
           else if (authError && authErrorMessages[authError]) setToast(authErrorMessages[authError]);
@@ -264,7 +264,7 @@ export default function App() {
       } while (pending && active);
       syncing = false;
     };
-    const events = new EventSource("/api/events");
+    const events = new EventSource(portalPath("/api/events"));
     void refresh();
     events.onopen = () => { if (active) { setLiveStatus("live"); void refresh(); } };
     events.onerror = () => { if (active) setLiveStatus("reconnecting"); };
@@ -451,10 +451,10 @@ export default function App() {
               <span className="brand-sub">Women&apos;s Safety &amp; Support</span>
             </span>
           </div>
-          <LanguageSelector />
+          <div className="topbar-right"><LanguageSelector /><OfflineLink /></div>
         </header>
         <main className="landing-main" style={{ display: "grid", placeItems: "center" }}>
-          <p style={{ color: "var(--slate-600)", fontSize: 15 }}>Restoring your session…</p>
+          <p style={{ color: "var(--slate-600)", fontSize: 15 }}>{tr("Restoring your session…", "మీ సెషన్‌ను పునరుద్ధరిస్తున్నాం…")}</p>
         </main>
       </div>
     );
@@ -546,6 +546,7 @@ export default function App() {
 
         <div className="topbar-right">
           <LanguageSelector />
+          <OfflineLink />
           {user.role === "member" && <a className="button button-small" href="/control-room"><Icon name="control" size={15} />{tr("Control Room sign in", "కంట్రోల్ రూమ్ సైన్ ఇన్")}</a>}
           <span className="status-pill" role="status" title="Connection and data synchronization with the local RESCUE server">
             <span className={`status-dot ${liveStatus === "live" && !workspaceSyncError && lastSyncedAt ? "green" : "amber"}`} />

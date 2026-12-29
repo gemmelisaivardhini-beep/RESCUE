@@ -4,6 +4,10 @@
     {
       "source": "/api/:path*",
       "destination": "https://rescue-g9gk.onrender.com/api/:path*"
+    },
+    {
+      "source": "/control-room",
+      "destination": "/index.html"
     }
   ]
 }

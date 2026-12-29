@@ -11,11 +11,13 @@ import {
   createUser,
   DEFAULT_USER_SETTINGS,
   getCookie,
+  getSessionToken,
   getSessionUser,
   hashSessionToken,
   normalizeEmail,
   normalizeName,
   normalizeRole,
+  sessionPortal,
   setSessionCookie,
   verifyPassword,
 } from "./auth.mjs";
@@ -946,7 +948,7 @@ export function createApp({
     }
 
     const token = createSession(db, user.id, sessionDurationSeconds);
-    setSessionCookie(res, token, sessionDurationSeconds);
+    setSessionCookie(res, token, sessionDurationSeconds, user.role);
     res.json({
       authenticated: true,
       email: user.email,
@@ -1070,10 +1072,10 @@ export function createApp({
   app.post("/api/auth/logout", (req, res) => {
     const user = getSessionUser(db, req);
     if (user) {
-      const token = getCookie(req, "rescue_session");
+      const token = getSessionToken(req);
       if (token) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashSessionToken(token));
     }
-    setSessionCookie(res, "", 0);
+    setSessionCookie(res, "", 0, sessionPortal(req));
     res.json({ authenticated: false });
   });
 

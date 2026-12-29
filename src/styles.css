@@ -1330,8 +1330,15 @@ h1, h2, h3, h4, p {
 .control-login-points { display: grid; gap: 12px; margin-top: 24px; color: var(--plum-900); font-size: 14px; font-weight: 600; }
 .control-login-points span { display: flex; align-items: center; gap: 10px; }
 .control-login-card { width: 100%; }
+.disconnected { min-height: 100vh; display: grid; place-items: center; padding: 18px; }
+.disconnected section { max-width: 500px; }
+.disconnected p { margin: 14px 0; line-height: 1.55; }
 .control-login-help { margin: 18px 0 0; color: var(--slate-600); font-size: 13px; }
-@media (max-width: 760px) { .control-login-main { grid-template-columns: 1fr; align-content: start; padding: 30px 16px 44px; } .control-login-points { display: none; } }
+@media (max-width: 760px) {
+  .control-login-main { grid-template-columns: 1fr; align-content: start; padding: 24px 16px 44px; }
+  .control-login-card { order: -1; }
+  .control-login-points { display: none; }
+}
 
 .language-selector select { max-width: 120px; min-height: 38px; border: 1px solid var(--border); border-radius: 9px; padding: 0 8px; background: #fff; color: var(--plum-950); }
 .journey-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, .7fr); align-items: start; gap: 20px; }
@@ -2183,8 +2190,13 @@ h1, h2, h3, h4, p {
 
   .topbar {
     padding: 10px 14px;
+    flex-wrap: wrap;
   }
 
+  .topbar-right { gap: 6px; }
+  .topbar .topbar-right { justify-content: flex-start; }
+  .topbar .button-small { padding: 0 9px; }
+  .landing-shell .topbar { position: static; }
   .brand-sub {
     display: none;
   }

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#3b1f3b">
+  <title>Offline help · RESCUE</title>
+  <link rel="stylesheet" href="/offline.css">
+  <script src="/offline.js" defer></script>
+</head>
+<body data-guide="/offline.html">
+  <header>
+    <div class="brand">
+      <svg role="presentation" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3 19 6v5.1c0 4.5-2.9 7.7-7 9.9-4.1-2.2-7-5.4-7-9.9V6l7-3Z"/>
+        <path d="m9.3 12.1 1.8 1.8 3.8-4"/>
+      </svg>
+      RESCUE<span>.</span>
+    </div>
+    <select aria-label="Language / భాష">
+      <option value="en">English</option>
+      <option value="te">తెలుగు</option>
+    </select>
+  </header>
+  <main>
+    <div id="storage" data-state="pending" role="status">
+      <span class="pending" data-te="మార్గదర్శకాలను సేవ్ చేస్తున్నాం…">Saving guides…</span>
+      <span class="ready" data-te="రెండు మార్గదర్శకాలు ఆఫ్‌లైన్‌లో అందుబాటులో ఉన్నాయి">Both guides saved for offline use</span>
+      <span class="failed" data-te="సేవ్ కాలేదు. ఇంటర్నెట్‌తో మళ్లీ తెరవండి.">Guides unavailable offline. Reopen with internet access.</span>
+    </div>
+    <p id="disconnected" class="notice" hidden data-te="మీరు ఆఫ్‌లైన్‌లో ఉన్నారు. మళ్లీ కనెక్ట్ అయ్యాక ప్రయత్నించండి.">You’re offline. Try again after reconnecting.</p>
+    <p id="unavailable" class="notice" hidden data-te="యాప్ తెరవలేకపోయాము. మళ్లీ ప్రయత్నించండి.">The app couldn’t load. You can retry below.</p>
+    <h1 data-te="ఆఫ్‌లైన్ సహాయం">Offline help</h1>
+    <p class="lead" data-te="భారతదేశంలో అత్యవసర సహాయం కోసం 112కి కాల్ చేయండి. ఇతర దేశాల్లో స్థానిక అత్యవసర నంబరుకు కాల్ చేయండి.">In India, call 112 for emergency help. Outside India, use your local emergency number.</p>
+    <div class="numbers">
+      <section>
+        <h2 data-te="అత్యవసర సేవలు">Emergency services</h2>
+        <a class="call urgent" href="tel:112" data-te="112కి కాల్ చేయండి">Call 112</a>
+        <a class="source" href="https://www.mha.gov.in/MHA1/Par2017/pdfs/par2025-pdfs/LS11032025/1954.pdf#page=3" rel="noreferrer" data-te="హోం మంత్రిత్వ శాఖ (ఆన్‌లైన్)">Home Affairs (online PDF)</a>
+      </section>
+      <section>
+        <h2 data-te="మహిళల సహాయవాణి">Women Helpline</h2>
+        <a class="call" href="tel:181" data-te="181కి కాల్ చేయండి">Call 181</a>
+        <a class="source" href="https://www.wcd.gov.in/public/women/help" rel="noreferrer" data-te="మహిళా శిశు అభివృద్ధి శాఖ (ఆన్‌లైన్)">Women &amp; Child Development (online)</a>
+      </section>
+    </div>
+    <p class="caption" data-te="నంబర్‌ను నొక్కితే ఫోన్ డయలర్ తెరుచుకుంటుంది. కాల్ చేయడానికి ఫోన్ సేవ అవసరం. 181 సేవ ప్రాంతాన్ని బట్టి మారవచ్చు.">Tap a number to open your dialer. A call requires phone service. Availability of 181 varies by region.</p>
+    <aside>
+      <h2 data-te="ఆఫ్‌లైన్‌లో పరిమితులు">While offline</h2>
+      <p data-te="RESCUE ద్వారా సైన్ ఇన్, సందేశాలు, చెక్‌ఇన్‌లు లేదా అలర్ట్‌లు పంపడం సాధ్యం కాదు. అవి తర్వాత పంపడానికి సేవ్ కావు. ఈ పేజీని తెరిస్తే ఎవరికీ సమాచారం వెళ్లదు.">You can’t sign in, send messages, check in or send alerts. RESCUE won’t queue them for later. Opening this page contacts no one.</p>
+    </aside>
+    <nav>
+      <a class="primary" href="/" data-te="సభ్యుల పేజీ తెరవండి">Open member page</a>
+      <a href="/operator-guide.html" data-te="కంట్రోల్ రూమ్ మార్గదర్శకం">Control Room guide</a>
+    </nav>
+  </main>
+</body>
+</html>

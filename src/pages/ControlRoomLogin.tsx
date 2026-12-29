@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { rescueApi } from "../api";
 import { Icon, ShieldIcon } from "../components/Icons";
+import { OfflineLink } from "../components/OfflineAccess";
 import { LanguageSelector, useLanguage } from "../language";
 import type { AuthUser } from "../types";
 
@@ -36,14 +37,18 @@ export function ControlRoomLogin({ initialNotice, onAuthenticated }: {
           <span className="brand-mark"><ShieldIcon size={22} /></span>
           <span className="brand-text"><span className="brand-name">RESCUE<span className="brand-period">.</span></span><span className="brand-sub">{tr("Control Room", "కంట్రోల్ రూమ్")}</span></span>
         </a>
-        <div className="topbar-right"><LanguageSelector /><a className="button button-small" href="/"><Icon name="home" size={15} />{tr("Member sign in", "సభ్యుల సైన్ ఇన్")}</a></div>
+        <div className="topbar-right">
+          <LanguageSelector />
+          <OfflineLink />
+          <a className="button button-small" href="/"><Icon name="home" size={15} />{tr("Member sign in", "సభ్యుల సైన్ ఇన్")}</a>
+        </div>
       </header>
 
       <main className="control-login-main">
         <section className="control-login-intro" aria-labelledby="control-login-intro">
           <span className="control-login-icon"><Icon name="control" size={26} /></span>
           <div className="eyebrow">{tr("AUTHORIZED TEAM ACCESS", "అధీకృత బృంద ప్రవేశం")}</div>
-          <h1 id="control-login-intro">{tr("Your Control Room", "మీ కంట్రోల్ రూమ్")}<span>.</span></h1>
+          <h1 id="control-login-intro">{tr("Control Room access", "కంట్రోల్ రూమ్ ప్రవేశం")}<span>.</span></h1>
           <p>{tr("Sign in to review local alerts, coordinate support, and follow case updates.", "స్థానిక హెచ్చరికలను చూడటానికి, సహాయాన్ని సమన్వయం చేయడానికి మరియు కేసు వివరాలను అనుసరించడానికి సైన్ ఇన్ చేయండి.")}</p>
           <div className="control-login-points">
             <span><Icon name="alert" size={17} />{tr("Review incoming cases", "వచ్చిన కేసులను చూడండి")}</span>
@@ -54,7 +59,7 @@ export function ControlRoomLogin({ initialNotice, onAuthenticated }: {
 
         <section className="auth-card control-login-card" aria-labelledby="control-login-heading">
           <div className="eyebrow">{tr("OPERATOR SIGN IN", "ఆపరేటర్ సైన్ ఇన్")}</div>
-          <h2 id="control-login-heading">{tr("Welcome back", "తిరిగి స్వాగతం")}</h2>
+          <h2 id="control-login-heading">{tr("Control Room login", "కంట్రోల్ రూమ్ లాగిన్")}</h2>
           <p className="auth-description">{tr("Use your authorized Control Room account. Member accounts cannot access this area.", "మీ అధీకృత కంట్రోల్ రూమ్ ఖాతాను ఉపయోగించండి. సభ్యుల ఖాతాలకు ఇక్కడ ప్రవేశం లేదు.")}</p>
           {error && <div className="auth-error" role="alert">{error}</div>}
           <form className="auth-form" onSubmit={signIn}>

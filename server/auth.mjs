@@ -117,16 +117,28 @@ export function appendSetCookie(response, cookie) {
   response.setHeader("Set-Cookie", existing ? [...(Array.isArray(existing) ? existing : [existing]), cookie] : cookie);
 }
 
+function sessionCookieName(role) {
+  return role === "operator" ? "rescue_operator_session" : "rescue_session";
+}
+
+export function sessionPortal(request) {
+  return request.query.portal === "operator" ? "operator" : "member";
+}
+
+export function getSessionToken(request) {
+  return getCookie(request, sessionCookieName(sessionPortal(request)));
+}
+
 export function getSessionUser(db, request) {
-  const token = getCookie(request, "rescue_session");
+  const token = getSessionToken(request);
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
 
   const row = db.prepare(`
     SELECT users.id, users.email, users.name, users.role, sessions.token_hash
     FROM sessions
     JOIN users ON users.id = sessions.user_id
-    WHERE sessions.token_hash = ? AND sessions.expires_at > ?
-  `).get(hashSessionToken(token), new Date().toISOString());
+    WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.role = ?
+  `).get(hashSessionToken(token), new Date().toISOString(), sessionPortal(request));
   return row ? { id: row.id, email: row.email, name: row.name, role: row.role } : null;
 }
 
@@ -140,10 +152,10 @@ export function createSession(db, userId, durationSeconds) {
   return token;
 }
 
-export function setSessionCookie(response, token, maxAge) {
+export function setSessionCookie(response, token, maxAge, role = "member") {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
   appendSetCookie(
     response,
-    `rescue_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`,
+    `${sessionCookieName(role)}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`,
   );
 }

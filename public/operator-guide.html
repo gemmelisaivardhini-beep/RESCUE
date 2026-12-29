@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#3b1f3b">
+  <title>Control Room guide · RESCUE</title>
+  <link rel="stylesheet" href="/offline.css">
+  <script src="/offline.js" defer></script>
+</head>
+<body data-guide="/operator-guide.html">
+  <header>
+    <div class="brand">
+      <svg role="presentation" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3 19 6v5.1c0 4.5-2.9 7.7-7 9.9-4.1-2.2-7-5.4-7-9.9V6l7-3Z"/>
+        <path d="m9.3 12.1 1.8 1.8 3.8-4"/>
+      </svg>
+      RESCUE<span>.</span>
+    </div>
+    <select aria-label="Language / భాష">
+      <option value="en">English</option>
+      <option value="te">తెలుగు</option>
+    </select>
+  </header>
+  <main>
+    <div id="storage" data-state="pending" role="status">
+      <span class="pending" data-te="మార్గదర్శకాలను సేవ్ చేస్తున్నాం…">Saving guides…</span>
+      <span class="ready" data-te="రెండు మార్గదర్శకాలు ఆఫ్‌లైన్‌లో అందుబాటులో ఉన్నాయి">Both guides saved for offline use</span>
+      <span class="failed" data-te="సేవ్ కాలేదు. ఇంటర్నెట్‌తో మళ్లీ తెరవండి.">Guides unavailable offline. Reopen with internet access.</span>
+    </div>
+    <p id="disconnected" class="notice" hidden data-te="మీరు ఆఫ్‌లైన్‌లో ఉన్నారు. మళ్లీ కనెక్ట్ అయ్యాక ప్రయత్నించండి.">You’re offline. Try again after reconnecting.</p>
+    <p id="unavailable" class="notice" hidden data-te="యాప్ తెరవలేకపోయాము. మళ్లీ ప్రయత్నించండి.">The app couldn’t load. You can retry below.</p>
+    <h1 data-te="కంట్రోల్ రూమ్ మార్గదర్శకం">Control Room guide</h1>
+    <p class="lead" data-te="ఆపరేటర్ల కోసం సూచనలు. లైవ్ కేసులు చూడటానికి లేదా మార్చడానికి ఇంటర్నెట్‌తో సైన్ ఇన్ చేయాలి.">Operator procedures for the RESCUE demo. Viewing or updating live cases requires an online operator sign-in.</p>
+    <aside>
+      <h2 data-te="కనెక్షన్ పోయినప్పుడు">If the connection drops</h2>
+      <p data-te="చివరిగా చూసిన వివరాలు పాతవి కావచ్చు. మీ బృందం ఆమోదించిన ప్రత్యామ్నాయ విధానాన్ని అనుసరించండి. ఇక్కడ వ్యక్తిగత వివరాలను నిల్వ చేయవద్దు. ఆఫ్‌లైన్‌లో చర్యలు సేవ్ కావు.">Treat the last screen as out of date. Follow your team’s approved backup procedure. Keep personal details off this page. Offline actions aren’t queued.</p>
+    </aside>
+    <h2 class="subhead" data-te="మళ్లీ కనెక్ట్ అయిన తర్వాత">After reconnecting</h2>
+    <ol>
+      <li>
+        <h3 data-te="కేసు స్థితిని తనిఖీ చేయండి">Check the latest case status</h3>
+        <p data-te="మీ ఆపరేటర్ ఇమెయిల్, పాస్‌వర్డ్‌తో సైన్ ఇన్ చేయండి. మళ్లీ ఏ చర్య తీసుకునే ముందూ కేసులు, సందేశాలు, చరిత్రలో తాజా సమయాలను చూడండి.">Sign in with your operator email and password. Check Cases, messages and History for the latest timestamps before repeating an action.</p>
+      </li>
+      <li>
+        <h3 data-te="అలర్ట్‌ను స్వీకరించి సహాయకుడిని నియమించండి">Acknowledge and assign</h3>
+        <p data-te="కొత్త అలర్ట్‌ను సమీక్షించి స్వీకరించండి. ఆమోదించిన సహాయకుడిని ఎంచుకోండి. నియామకంతో కాల్ లేదా సందేశం స్వయంగా వెళ్లదు.">Review and acknowledge a new alert before selecting an approved support member. Assignment doesn’t send a call or message.</p>
+      </li>
+      <li>
+        <h3 data-te="నియామక స్వీకరణను నిర్ధారించండి">Confirm the handoff</h3>
+        <p data-te="నియమిత ఆపరేటర్ బాధ్యత స్వీకరించారో చూడండి. ఫోన్ పరిచయం మాత్రమే ఉంటే యాప్‌లో స్వీకరించలేరు. ఆమోదించిన పద్ధతిలో నిర్ధారించి, తదుపరి చర్యలను నమోదు చేయండి.">Check for the assigned operator’s acceptance. Contact-only responders can’t accept in the app. Confirm with them through your approved channel and record follow-up in the approved system.</p>
+      </li>
+    </ol>
+    <p class="caption" data-te="ఈ డెమో అత్యవసర సేవలను పంపదు.">This demo does not dispatch emergency services.</p>
+    <nav>
+      <a class="primary" href="/control-room" data-te="కంట్రోల్ రూమ్ తెరవండి">Open Control Room</a>
+      <a href="/offline.html" data-te="ఆఫ్‌లైన్ సహాయం">Offline help</a>
+    </nav>
+  </main>
+</body>
+</html>

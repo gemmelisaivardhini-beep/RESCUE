@@ -13,8 +13,15 @@ import type {
   UserRole,
 } from "./types";
 
+export const controlRoomEntry = window.location.pathname.replace(/\/$/, "") === "/control-room";
+
+// EventSource and fetch must use the same session when both portals are open.
+export function portalPath(path: string) {
+  return controlRoomEntry ? `${path}${path.includes("?") ? "&" : "?"}portal=operator` : path;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(portalPath(path), {
     ...init,
     credentials: "same-origin",
     headers: {
