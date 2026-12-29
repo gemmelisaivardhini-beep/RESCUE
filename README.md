@@ -70,7 +70,7 @@ The checked-in `render.yaml` prepares a single Node web service: Render builds t
 
 The SQLite disk is intended for a single service instance and does not provide database encryption, managed backups, or horizontal scaling. Do not scale this service to multiple instances. This deployment does **not** make RESCUE suitable for real emergency response or sensitive personal data. A real production system needs a reviewed security/privacy design, a managed database with backups and encryption, reliable operational monitoring, verified emergency-service integrations, and tested incident procedures before collecting real data.
 
-To deploy updates, push the code to the connected repository. Render runs `npm ci && npm run build`, then `npm start`; the server binds to Render's assigned port and listens on the public service interface. Check `/api/health` after deploy.
+To deploy updates, push the code to the connected repository. Render runs `npm ci --include=dev && npm run build` so TypeScript can use the React type declarations even with `NODE_ENV=production`. Render then runs `npm start`. The server listens on the public network interface using the port Render assigns. Check `/api/health` after deploy.
 
 Run the API tests with `npm run test:api` and build/type-check the frontend with `npm run build`.
 
