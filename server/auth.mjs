@@ -11,6 +11,7 @@ const passwordLength = 64;
 const scryptOptions = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const dummySalt = Buffer.alloc(16);
 const dummyHash = Buffer.alloc(passwordLength);
+const paderuOperator = "controlroom@paderu";
 
 export const VALID_ROLES = new Set(["member", "operator"]);
 
@@ -27,7 +28,7 @@ export function normalizeEmail(value, { allowLocalOperator = false } = {}) {
   if (typeof value !== "string") throw new Error("Enter a valid email address.");
   const email = value.trim().toLowerCase();
   // This explicitly provisioned local-demo operator identifier is not a deliverable email address.
-  if (allowLocalOperator && email === "controlroom@paderu") return email;
+  if (allowLocalOperator && email === paderuOperator) return email;
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("Enter a valid email address.");
   }
@@ -62,9 +63,13 @@ export async function createUser(db, emailValue, password, options = {}) {
   if (firebaseUid !== null && (typeof firebaseUid !== "string" || !firebaseUid || firebaseUid.length > 128)) {
     throw new Error("Firebase user ID is invalid.");
   }
-  const id = randomBytes(16).toString("hex");
   const salt = randomBytes(16);
   const hash = await scrypt(password, salt, passwordLength, scryptOptions);
+  return insertUser(db, { email, name, role, salt, hash, firebaseUid });
+}
+
+function insertUser(db, { email, name, role, salt, hash, firebaseUid = null }) {
+  const id = randomBytes(16).toString("hex");
   const createdAt = new Date().toISOString();
   try {
     db.prepare(`
@@ -90,6 +95,30 @@ export async function createUser(db, emailValue, password, options = {}) {
     throw error;
   }
   return { id, email, name, role };
+}
+
+// Only called during server startup. The server secret supplies the password
+// verifier only. Neither an HTTP request nor the secret can choose the role or ID.
+export function restorePaderuOperator(db, verifier) {
+  if (!verifier) return false;
+  const parts = /^scrypt-v1:([A-Za-z0-9_-]{22}):([A-Za-z0-9_-]{86})$/.exec(verifier);
+  const salt = parts && Buffer.from(parts[1], "base64url");
+  const hash = parts && Buffer.from(parts[2], "base64url");
+  if (!parts || salt.toString("base64url") !== parts[1] || hash.toString("base64url") !== parts[2]) {
+    throw new Error("Invalid RESCUE_PADERU_OPERATOR_VERIFIER format.");
+  }
+
+  const existing = db.prepare(
+    "SELECT role, password_salt, password_hash FROM users WHERE email = ?"
+  ).get(paderuOperator);
+  if (existing) {
+    if (existing.role !== "operator" || existing.password_salt !== parts[1] || existing.password_hash !== parts[2]) {
+      throw new Error("Control Room configuration conflicts with an existing account. No changes made.");
+    }
+    return true;
+  }
+  insertUser(db, { email: paderuOperator, name: "Paderu Control Room", role: "operator", salt, hash });
+  return true;
 }
 
 export async function verifyPassword(user, password) {

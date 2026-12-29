@@ -17,6 +17,7 @@ import {
   normalizeEmail,
   normalizeName,
   normalizeRole,
+  restorePaderuOperator,
   sessionPortal,
   setSessionCookie,
   verifyPassword,
@@ -1796,6 +1797,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const googleEnvFile = resolve(root, "..", ".env.google");
   if (existsSync(googleEnvFile)) process.loadEnvFile(googleEnvFile);
   const { app, db, stopBackgroundJobs } = createApp({ databasePath, enableBackgroundJobs: true });
+  if (restorePaderuOperator(db, process.env.RESCUE_PADERU_OPERATOR_VERIFIER)) {
+    console.info("Control Room operator verified during startup.");
+  }
   const host = process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
   const server = app.listen(port, host, () => {
     console.log(`RESCUE API listening on ${host}:${port}`);

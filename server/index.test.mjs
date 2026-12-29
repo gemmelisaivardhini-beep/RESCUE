@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createApp, createDatabase } from "./index.mjs";
-import { createUser } from "./auth.mjs";
+import { createUser, restorePaderuOperator } from "./auth.mjs";
 import { readFirebaseWebConfig } from "./firebase-auth.mjs";
 import twilio from "twilio";
 
@@ -571,6 +571,43 @@ test("the member and Control Room keep independent role-bound sessions in the sa
   assert.match(logout.headers.get("set-cookie"), /^rescue_operator_session=;.*Max-Age=0/);
   assert.equal((await (await request(control)).json()).authenticated, false);
   assert.equal((await (await request(session)).json()).user.role, "member");
+});
+
+test("the server can restore only the preconfigured operator across empty SQLite instances", async (t) => {
+  const email = "controlroom@paderu";
+  const source = createDatabase(":memory:");
+  t.after(() => source.close());
+  await createUser(source, email, testPassword, { role: "operator" });
+  const row = source.prepare("SELECT password_salt, password_hash FROM users WHERE email = ?").get(email);
+  const verifier = `scrypt-v1:${row.password_salt}:${row.password_hash}`;
+  for (let restart = 0; restart < 2; restart++) {
+    const base = await startTestServer(t, { authenticate: false });
+    const { db } = testContexts.get(base);
+    assert.equal(restorePaderuOperator(db, undefined), false);
+    assert.throws(() => restorePaderuOperator(db, "invalid"), /Invalid RESCUE/);
+    assert.throws(() => restorePaderuOperator(db, verifier + ":another-account"), /Invalid RESCUE/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM users").get().count, 0);
+    assert.equal(restorePaderuOperator(db, verifier), true);
+    const id = db.prepare("SELECT id FROM users WHERE email = ?").get(email).id;
+    assert.equal(restorePaderuOperator(db, verifier), true);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM users").get().count, 1);
+    const login = (password, requiredRole) => jsonRequest(base, "/api/auth/login?portal=operator", {
+      method: "POST", body: { email, password, requiredRole },
+    });
+    assert.equal((await login("Invalid-password", "operator")).response.status, 401);
+    assert.equal((await login(testPassword, "member")).response.status, 403);
+    const { response, data } = await login(testPassword, "operator");
+    assert.equal(response.status, 200);
+    assert.equal(data.user.id, id);
+    assert.equal(data.user.role, "operator");
+    assert.ok(!JSON.stringify(data).includes(row.password_hash));
+    const cookie = response.headers.get("set-cookie").split(";")[0];
+    assert.match(cookie, /^rescue_operator_session=/);
+    assert.equal((await jsonRequest(base, "/api/operators", { cookie })).response.status, 200);
+    db.prepare("UPDATE users SET role = 'member' WHERE id = ?").run(id);
+    assert.throws(() => restorePaderuOperator(db, verifier), /conflicts/);
+    assert.equal(db.prepare("SELECT role FROM users WHERE id = ?").get(id).role, "member");
+  }
 });
 
 test("the requested local operator identifier works only when provisioned as an operator", async (t) => {

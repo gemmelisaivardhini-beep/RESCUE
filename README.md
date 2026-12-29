@@ -47,6 +47,14 @@ The account command defaults to the operator role; add `--role member` after the
 
 Use `http://127.0.0.1:3001/` for member registration and sign-in. Open `http://127.0.0.1:3001/control-room` for operator email and password login. Each portal checks the account role and uses a separate session cookie. You can use both in the same browser. Sign out of each portal separately on a shared device.
 
+### Restore the Paderu operator after an ephemeral restart
+
+The API can restore the existing `controlroom@paderu` operator at startup from the private server variable `RESCUE_PADERU_OPERATOR_VERIFIER`. The value is `scrypt-v1:<password_salt>:<password_hash>` using the two base64url fields from the authorized source operator's SQLite record. Treat this value as a secret. Keep it in Render's service environment, out of Git, browser configuration, build output and logs. Never use a `VITE_` prefix for it.
+
+An unset variable leaves provisioning manual. An existing matching account keeps its ID and profile. An invalid value or a conflicting account stops startup without modifying that account. For the free demo service, replacing the verifier and redeploying with fresh storage rotates the password. Removing the setting prevents restoration on a fresh database. On persistent storage, disabling restoration does not delete a previously created account.
+
+Only this operator's login survives via this setting. Sessions, cases and other SQLite records still need persistent storage to survive a restart.
+
 ## Offline help
 
 On each device and site, open **Offline help** or **Offline operator guide** online and wait for **Both guides saved for offline use**. The production app also prepares both guides on first load. Use HTTPS or localhost with service workers and storage enabled. Clearing browser data removes the saved guides.
