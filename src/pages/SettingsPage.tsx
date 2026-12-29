@@ -109,7 +109,26 @@ export function SettingsPage({
         </div>
       </div>
 
-      {profile?.role === "member" && <section className="card panel" style={{ marginBottom: 16 }}><h2 style={{ margin: 0, fontSize: 18 }}>Google account</h2><p>Link a verified Google account to sign in to this existing user account.</p>{!firebaseEnabled ? <p>Firebase Google sign-in is not configured yet.</p> : dirty ? <p>Save your settings before linking Google.</p> : <button type="button" className="button button-small" disabled={linkingGoogle} onClick={() => void handleLinkGoogle()}>{linkingGoogle ? "Linking…" : "Link Google account"}</button>}</section>}
+      {profile?.role === "member" && (
+        <section className="card panel" style={{ marginBottom: 16 }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Google account</h2>
+          <p>Link a verified Google account to sign in to this existing user account.</p>
+          {!firebaseEnabled ? (
+            <p>Firebase Google sign-in is not configured yet.</p>
+          ) : dirty ? (
+            <p>Save your settings before linking Google.</p>
+          ) : (
+            <button
+              type="button"
+              className="google-signin-button"
+              disabled={linkingGoogle}
+              onClick={() => void handleLinkGoogle()}
+            >
+              {linkingGoogle ? "Linking…" : "Link Google account"}
+            </button>
+          )}
+        </section>
+      )}
       {updatedElsewhere && <p role="status">Your saved profile changed in another session. Your unsaved edits are kept; saving will apply the values shown here.</p>}
       <form onSubmit={handleSave} onChange={() => setDirty(true)} className="two-col-grid">
         <div style={{ display: "grid", gap: 16 }}>

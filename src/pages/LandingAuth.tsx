@@ -284,9 +284,6 @@ export function LandingAuth({
                       disabled={!firebaseEnabled || loading}
                       onClick={() => void handleGoogleSignIn()}
                     >
-                      <span className="google-letter" aria-hidden="true">
-                        G
-                      </span>
                       {tr("Continue with Google", "Google తో కొనసాగించండి")}
                     </button>
                     {!firebaseEnabled && <small>{tr("Firebase Google sign-in is not configured yet. Ask the administrator to finish setup.", "Firebase Google సైన్ ఇన్ ఇంకా కాన్ఫిగర్ చేయలేదు. సెటప్ పూర్తి చేయడానికి నిర్వాహకుడిని అడగండి.")}</small>}

@@ -741,12 +741,13 @@ h1, h2, h3, h4, p {
 }
 
 .google-signin-button {
-  width: 100%;
+  max-width: 100%;
   min-height: 44px;
-  display: flex;
+  padding: 0 12px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: #fff;
@@ -755,14 +756,26 @@ h1, h2, h3, h4, p {
   font-weight: 600;
 }
 
-.google-signin-button:hover {
-  background: var(--plum-50);
+.auth-card .google-signin-button {
+  width: 100%;
 }
 
-.google-letter {
-  color: #4285f4;
-  font-weight: 800;
-  font-size: 17px;
+/* Google's 40px sign-in asset has a centered 20px G. Use our own button border. */
+.google-signin-button::before {
+  content: "";
+  flex: 0 0 24px;
+  height: 24px;
+  background: url("./assets/google-signin.png") center / 40px 40px no-repeat;
+}
+
+.google-signin-button:hover:not(:disabled) {
+  border-color: var(--slate-500);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
+}
+
+.google-signin-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .auth-divider {
