@@ -11,7 +11,7 @@ import { ResourcesPage } from "./pages/ResourcesPage";
 import { SafeWalkPage } from "./pages/SafeWalkPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TrustedCirclePage } from "./pages/TrustedCirclePage";
-import { firebaseClientConfigured } from "./firebase";
+import { configureFirebase } from "./firebase";
 import type {
   AuthUser,
   CheckIn,
@@ -114,7 +114,7 @@ export default function App() {
     Promise.all([rescueApi.session(), rescueApi.authProviders()])
       .then(([session, providers]) => {
         if (cancelled) return;
-        setFirebaseEnabled(providers.firebaseEnabled && firebaseClientConfigured);
+        setFirebaseEnabled(providers.firebaseEnabled && configureFirebase(providers.firebaseConfig));
         if (session.authenticated) {
           if (linkedGoogle) setToast("Google account linked successfully.");
           else if (authError && authErrorMessages[authError]) setToast(authErrorMessages[authError]);

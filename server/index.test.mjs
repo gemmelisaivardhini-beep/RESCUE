@@ -8,6 +8,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createApp, createDatabase } from "./index.mjs";
 import { createUser } from "./auth.mjs";
+import { readFirebaseWebConfig } from "./firebase-auth.mjs";
 import twilio from "twilio";
 
 const testContexts = new Map();
@@ -82,6 +83,69 @@ test("accepts the configured local Vite origin and rejects unrelated origins", a
     headers: { origin: "https://attacker.example" },
   });
   assert.equal(rejected.status, 403);
+});
+
+test("Firebase exposes only the web settings and requires a matching server project", () => {
+  const env = {
+    FIREBASE_PROJECT_ID: "example-project",
+    VITE_FIREBASE_PROJECT_ID: "example-project",
+    VITE_FIREBASE_API_KEY: "public-browser-key",
+    VITE_FIREBASE_APP_ID: "example-app",
+    VITE_FIREBASE_AUTH_DOMAIN: "example-project.firebaseapp.com",
+    FIREBASE_PRIVATE_KEY: "never-return-this",
+    FIREBASE_CLIENT_EMAIL: "private@example.test",
+  };
+  assert.deepEqual(readFirebaseWebConfig(env), {
+    apiKey: "public-browser-key",
+    authDomain: "example-project.firebaseapp.com",
+    projectId: "example-project",
+    appId: "example-app",
+  });
+  assert.equal(readFirebaseWebConfig({ ...env, FIREBASE_PROJECT_ID: "" }), undefined);
+  assert.equal(readFirebaseWebConfig({ ...env, VITE_FIREBASE_PROJECT_ID: "other-project" }), undefined);
+  assert.equal(readFirebaseWebConfig({ ...env, VITE_FIREBASE_APP_ID: " " }), undefined);
+  assert.equal(readFirebaseWebConfig({ ...env, VITE_FIREBASE_AUTH_DOMAIN: "a.test/path" }), undefined);
+});
+
+test("Firebase sign-in through a Vercel origin uses real SDK validation without a service key", async (t) => {
+  const env = {
+    FIREBASE_PROJECT_ID: "example-project",
+    VITE_FIREBASE_PROJECT_ID: "example-project",
+    VITE_FIREBASE_API_KEY: "public-browser-key",
+    VITE_FIREBASE_APP_ID: "example-app",
+    VITE_FIREBASE_AUTH_DOMAIN: "example-project.firebaseapp.com",
+    RESCUE_FRONTEND_URL: "https://rescue-liart.vercel.app",
+    RENDER: "true",
+  };
+  const previous = { ...process.env };
+  Object.assign(process.env, env);
+  delete process.env.FIREBASE_PRIVATE_KEY;
+  delete process.env.FIREBASE_CLIENT_EMAIL;
+  t.after(() => {
+    for (const key of [...Object.keys(env), "FIREBASE_PRIVATE_KEY", "FIREBASE_CLIENT_EMAIL"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  });
+  const base = await startTestServer(t, { authenticate: false });
+  const { response, data } = await jsonRequest(base, "/api/auth/providers");
+  assert.equal(data.firebaseEnabled, true);
+  assert.deepEqual(data.firebaseConfig, readFirebaseWebConfig(env));
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
+  const policy = response.headers.get("content-security-policy");
+  assert.ok(policy.includes("script-src 'self' https://apis.google.com"));
+  assert.ok(policy.includes("frame-src 'self' https://example-project.firebaseapp.com"));
+
+  for (const [origin, expected] of [[env.RESCUE_FRONTEND_URL, 401], [base, 401], ["https://unrelated.vercel.app", 403]]) {
+    const login = await fetch(`${base}/api/auth/firebase`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "x-forwarded-for": "192.0.2.1" },
+      body: JSON.stringify({ idToken: "invalid-token" }),
+    });
+    assert.equal(login.status, expected);
+    assert.equal(login.headers.has("set-cookie"), false);
+  }
 });
 
 test("Google OAuth validates state, PKCE exchange, and signed identity for provisioned users", async (t) => {

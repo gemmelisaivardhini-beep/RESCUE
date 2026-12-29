@@ -27,7 +27,7 @@ import {
   startGoogleAuthorization,
 } from "./google-oauth.mjs";
 import { WOMEN_SAFETY_RESOURCES } from "./resources.mjs";
-import { isFirebaseAdminConfigured, verifyFirebaseGoogleToken } from "./firebase-auth.mjs";
+import { readFirebaseWebConfig, verifyFirebaseGoogleToken } from "./firebase-auth.mjs";
 import { createVoiceService, readVoiceConfig } from "./voice.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -717,7 +717,8 @@ export function createApp({
   enableBackgroundJobs = false,
   voiceConfig = readVoiceConfig(),
   voiceClient,
-  firebaseAuthEnabled = isFirebaseAdminConfigured(),
+  firebaseWebConfig = readFirebaseWebConfig(),
+  firebaseAuthEnabled = Boolean(firebaseWebConfig),
   firebaseTokenVerifier = verifyFirebaseGoogleToken,
 } = {}) {
   const db = createDatabase(path);
@@ -748,10 +749,14 @@ export function createApp({
   if (enableBackgroundJobs) sweepExpiredCheckIns();
 
   app.disable("x-powered-by");
+  // Render terminates HTTPS immediately upstream of Express.
+  if (process.env.RENDER === "true") app.set("trust proxy", 1);
   app.use(helmet({
+    crossOriginOpenerPolicy: { policy: firebaseAuthEnabled ? "same-origin-allow-popups" : "same-origin" },
     contentSecurityPolicy: {
       directives: {
         ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+        "script-src": ["'self'", ...(firebaseAuthEnabled ? ["https://apis.google.com"] : [])],
         "img-src": ["'self'", "data:"],
         "connect-src": [
           "'self'",
@@ -761,9 +766,8 @@ export function createApp({
         ],
         "frame-src": [
           "'self'",
-          ...(process.env.VITE_FIREBASE_AUTH_DOMAIN
-            && /^[a-z0-9.-]+$/i.test(process.env.VITE_FIREBASE_AUTH_DOMAIN)
-            ? [`https://${process.env.VITE_FIREBASE_AUTH_DOMAIN}`]
+          ...(firebaseAuthEnabled && firebaseWebConfig
+            ? [`https://${firebaseWebConfig.authDomain}`]
             : []),
         ],
       },
@@ -804,7 +808,11 @@ export function createApp({
   });
 
   app.get("/api/auth/providers", (_req, res) => {
-    res.json({ googleEnabled: googleSignInEnabled(), firebaseEnabled: firebaseAuthEnabled });
+    res.json({
+      googleEnabled: googleSignInEnabled(),
+      firebaseEnabled: firebaseAuthEnabled,
+      firebaseConfig: firebaseAuthEnabled ? firebaseWebConfig : undefined,
+    });
   });
 
   app.get("/api/auth/google", (_req, res) => {

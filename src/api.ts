@@ -1,3 +1,4 @@
+import type { FirebaseWebConfig } from "./firebase";
 import type {
   AuditEntry,
   AuthUser,
@@ -43,7 +44,7 @@ export const rescueApi = {
     ),
 
   authProviders: () =>
-    request<{ googleEnabled: boolean; firebaseEnabled: boolean }>("/api/auth/providers"),
+    request<{ googleEnabled: boolean; firebaseEnabled: boolean; firebaseConfig?: FirebaseWebConfig }>("/api/auth/providers"),
 
   firebaseLogin: (idToken: string) =>
     request<{ authenticated: true; user: AuthUser }>(

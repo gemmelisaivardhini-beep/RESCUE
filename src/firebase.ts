@@ -1,24 +1,29 @@
-import { getApp, getApps, initializeApp } from "firebase/app";
+import { getApps, initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/auth";
 
-const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+export type FirebaseWebConfig = {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  appId: string;
 };
 
-export const firebaseClientConfigured = Object.values(firebaseConfig).every(
-  (value) => typeof value === "string" && value.trim().length > 0,
-);
+// Load the shared public settings before the user clicks so the popup opens
+// during the click itself, even on a frontend hosted separately from the API.
+export function configureFirebase(config?: FirebaseWebConfig): boolean {
+  if (!config || ![config.apiKey, config.authDomain, config.projectId, config.appId].every(
+    (value) => typeof value === "string" && value.trim().length > 0,
+  )) {
+    return false;
+  }
+  const existing = getApps().find((app) => app.name === "[DEFAULT]");
+  if (existing) return existing.options.appId === config.appId && existing.options.projectId === config.projectId;
+  initializeApp(config);
+  return true;
+}
 
 export async function signInWithGoogle(): Promise<string> {
-  if (!firebaseClientConfigured) {
-    throw new Error("Firebase Google sign-in is not configured for this app.");
-  }
-
-  const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-  const auth = getAuth(app);
+  const auth = getAuth();
   try {
     const credential = await signInWithPopup(auth, new GoogleAuthProvider());
     return await credential.user.getIdToken();
