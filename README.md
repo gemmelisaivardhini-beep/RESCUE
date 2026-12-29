@@ -65,6 +65,8 @@ The service worker stores only those two static pages, their CSS and their langu
 
 ## Assign a support member to a case
 
+Under **Control Room → Cases**, **Case shortcuts** opens the first two and last two entries in the current alert queue. Each case appears once when the queue has fewer than four entries. **Open cases only** limits the shortcuts to actionable alerts and leaves the full queue visible. Opening a case marks it read for the current operator. **Back to queue** returns to the shortcut or list entry you used. Resolved records are read-only.
+
 Sign in to the Control Room as an operator, open **Responders**, and add the person's name, phone and contact email, such as a Gmail address. A 10-digit Indian mobile number is saved with the `+91` country code; other numbers must include `+` and the country code. Linking an existing operator account is optional. An operator can approve the profile locally. This is a manual local approval, not an official identity verification.
 
 In **Cases**, acknowledge the alert and select the approved support member. A contact-only person can be called manually but cannot sign in or accept an assignment in the app. To enable those features, provision an operator account using the instructions above and link it to the person's profile. The assigned person can then sign in and choose **Accept My Assignment**. Reassignment clears the prior acceptance. All operator accounts can view and coordinate all cases, including cases assigned to someone else. Assignment does not automatically call, email, text, or otherwise notify anyone; a logged-in operator must monitor the queue. Earlier preloaded example responders are hidden and cannot be assigned, but existing database records are not deleted.
